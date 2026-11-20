@@ -3,8 +3,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Button } from '../components/common.jsx';
 
-// ---- Налаштування змінних тегів шаблону (адміністратор) ----
-// Ключ тегу не змінюється (він збігається з текстом шаблону); налаштовуються підпис, тип, обов'язковість і значення.
+// Ключ тегу збігається з текстом шаблону, тому не змінюється.
 export function TagSettings({ template, notify, onClose }) {
   const [info, setInfo] = useState(null),
     [draft, setDraft] = useState({}),

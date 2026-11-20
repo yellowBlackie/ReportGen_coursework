@@ -1,5 +1,5 @@
-// Браузер: бічна панель — блок профілю й кнопка виходу доступні за будь-якої висоти вікна (desktop, мала висота,
-// масштабування 200 %, мобільний режим), без горизонтального переповнення. Production-збірка; ТЕСТОВА БД.
+// Блок профілю й кнопка виходу в бічній панелі доступні за будь-якої висоти вікна й масштабу.
+// Production-збірка; тестова БД.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';

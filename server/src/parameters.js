@@ -1,14 +1,7 @@
-// Змінні теги шаблону: класифікація, налаштування адміністратором і перевірка значень, які вводить користувач.
-//
-// Види тегів:
-//  - системні — обчислюються сервером ({{date}}, {{user}}, {{grand_total}}, {{rows}}…), у форму не потрапляють;
-//  - фільтри даних — змінюють вибірку з БД ({{date_from}}, {{date_to}}, {{department}}, {{customer}});
-//    для шаблонів, що виводять дані з БД, стандартні фільтри (дати й підрозділ) додаються автоматично;
-//  - користувацькі — будь-які інші теги поза циклами ({{manager_name}}), значення лише підставляється в текст;
-//  - поля циклу — теги всередині {{#each rows}}…{{/each}} (поля рядка даних), у форму не потрапляють;
-//  - непідтримувані — складені ({{a.b}}) та службові назви (__proto__ тощо), у форму не потрапляють.
-// Налаштування зберігаються в templates.parameter_settings ({fields:{ключ:{label,type,required,hidden,source,options}}}).
-// Ключ тегу змінити не можна (він збігається з текстом шаблону); редагуються підпис, тип, обов'язковість і значення.
+// Види тегів: системні (обчислює сервер), фільтри вибірки з БД і користувацькі (лише підставляються в текст).
+// Поля циклів, складені ({{a.b}}) і службові назви у форму не потрапляють. Для шаблонів із даними з БД
+// стандартні фільтри додаються автоматично.
+// Формат templates.parameter_settings: {fields:{ключ:{label,type,required,hidden,source,options}}}.
 import { query } from './db.js';
 import { ValidationError } from './errors.js';
 import { normalizeParams } from './template.js';
@@ -30,7 +23,7 @@ export const SYSTEM_TAGS = {
   period_start: 'Початок періоду (з фільтра «Дата початку»)',
   period_end: 'Кінець періоду (з фільтра «Дата кінця»)',
 };
-// Теги, наявність яких означає, що шаблон виводить дані з БД (тоді потрібні фільтри вибірки).
+// Наявність цих тегів означає, що шаблон виводить дані з БД.
 const DATA_TAGS = new Set([
   'rows',
   'grand_total',
@@ -48,7 +41,7 @@ export const FILTERS = {
   customer: { type: 'text', label: 'Клієнт (частина назви)', standard: false, maxLength: 120 },
 };
 export const TYPES = { text: 'Текст', number: 'Число', date: 'Дата', select: 'Вибір зі списку' };
-// Дозволені джерела значень для списків. SQL — фіксовані константи; значення від користувача передаються лише параметрами.
+// SQL тут лише константи; значення від користувача передаються параметрами.
 export const SOURCES = {
   manual: { label: 'Список, заданий адміністратором' },
   departments: {
@@ -73,7 +66,7 @@ async function sourceHas(source, value) {
   return (await query(SOURCES[source].exists, [value])).rowCount > 0;
 }
 
-// Розбір тексту шаблону на види тегів (цикли обробляються так само, як у renderTemplate: до двох рівнів).
+// Цикли розбираються так само, як у renderTemplate: до двох рівнів.
 export function analyzeTemplate(html) {
   let text = String(html || '');
   const loops = new Set(),
@@ -101,7 +94,7 @@ export function analyzeTemplate(html) {
   }
   for (const l of loops) if (Object.hasOwn(SYSTEM_TAGS, l) && !system.includes(l)) system.push(l);
   const usesData = [...system, ...loops].some(k => DATA_TAGS.has(k));
-  // Порядок полів форми: фільтри (стандартний порядок), далі користувацькі теги в порядку появи.
+  // Спочатку фільтри в стандартному порядку, далі користувацькі теги.
   const filterKeys = Object.keys(FILTERS).filter(
     k => filters.includes(k) || (usesData && FILTERS[k].standard),
   );
@@ -133,7 +126,7 @@ const cleanOptions = list =>
       ].slice(0, LIMITS.options)
     : [];
 
-// Ефективний перелік полів форми: автоматичне виявлення + збережені налаштування адміністратора.
+// Автоматично виявлені поля з урахуванням налаштувань адміністратора.
 export function templateFields(template) {
   const a = analyzeTemplate(template?.content_html);
   const stored = storedFields(template);
@@ -171,7 +164,6 @@ export function templateFields(template) {
   return { fields, analysis: a };
 }
 
-// Перевірка налаштувань, надісланих адміністратором. Повертає очищений об'єкт для збереження.
 export function validateSettings(template, body) {
   if (!isPlainObject(body) || !isPlainObject(body.fields))
     throw new ValidationError("Очікується об'єкт fields з налаштуваннями тегів");
@@ -247,7 +239,7 @@ export function validateSettings(template, body) {
     }
     result[key] = out;
   }
-  // Налаштування тегів, яких зараз немає в шаблоні, зберігаються (шаблон могли тимчасово змінити).
+  // Налаштування відсутніх зараз тегів не видаляємо: шаблон могли змінити тимчасово.
   const stored = storedFields(template);
   for (const [key, value] of Object.entries(stored))
     if (!known.has(key) && KEY_RE.test(key) && !RESERVED.has(key) && !Object.hasOwn(result, key))
@@ -255,7 +247,6 @@ export function validateSettings(template, body) {
   return { version: 1, fields: result };
 }
 
-// Опис параметрів для клієнта: поля форми з готовими варіантами списків. Адміністратор бачить і приховані поля.
 export async function describeParameters(template, { admin = false } = {}) {
   const { fields, analysis } = templateFields(template);
   const out = [];
@@ -288,10 +279,8 @@ function checkDate(value, label, key) {
     throw new ValidationError(`Поле «${label}»: такої дати не існує`, key);
 }
 
-// Перевірка значень параметрів відповідно до налаштувань шаблону (незалежно від перевірки на клієнті).
-// Невідомі ключі відкидаються. Повертає фільтри для вибірки, значення користувацьких тегів і об'єкт для історії.
-// requireValues:false — лише для перегляду чернетки з маркерами: незаповнене обов'язкове поле
-// показується маркером, а не блокує перегляд. Типи й формати значень перевіряються завжди.
+// Перевірка не залежить від клієнтської; невідомі ключі відкидаються.
+// requireValues:false — для перегляду чернетки: порожнє обов'язкове поле показується маркером.
 export async function resolveParameters(template, raw, { requireValues = true } = {}) {
   if (raw === undefined || raw === null) raw = {};
   if (!isPlainObject(raw)) throw new ValidationError('Некоректні параметри звіту');
@@ -336,8 +325,6 @@ export async function resolveParameters(template, raw, { requireValues = true } 
   return { filters: normalized, values, stored: { ...normalized, ...values } };
 }
 
-// Після заміни вмісту шаблону (новий файл або редагування HTML): налаштування зберігаються лише для тегів,
-// які лишилися в новому вмісті; нові теги отримають типові налаштування (їх просто немає в збереженому об'єкті).
 export function retainSettingsFor(html, settings) {
   const a = analyzeTemplate(html);
   const keep = new Set([...a.filterKeys, ...a.custom]);

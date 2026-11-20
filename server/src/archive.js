@@ -1,5 +1,4 @@
-// Архівування шаблонів (м'яке видалення, міграція 003). Якщо міграцію ще не застосовано, застосунок працює
-// без архіву (усі шаблони активні), а архівування/відновлення повертають підказку про міграцію.
+// М'яке видалення шаблонів (міграція 003). Без міграції всі шаблони вважаються активними.
 import { query } from './db.js';
 import { HttpError } from './errors.js';
 
@@ -17,7 +16,7 @@ export async function archiveSupported() {
 export function resetArchiveCache() {
   cache = { value: null, at: 0 };
 }
-// SQL-умова «шаблон не в архіві» (порожня, якщо колонки ще немає).
+// Порожня умова, якщо колонки ще немає.
 export async function activeTemplateFilter(alias = 't') {
   return (await archiveSupported()) ? ` AND ${alias}.deleted_at IS NULL` : '';
 }

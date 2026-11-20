@@ -1,6 +1,5 @@
-// Наскрізний сценарій у браузері (P2-B): адміністратор завантажує шаблон → налаштовує теги → користувач відкриває
-// шаблон → заповнює автоматично створену форму (з перевіркою помилок) → переглядає звіт → завантажує PDF,
-// значення в якому відповідають введеним. Production-збірка клієнта в тимчасовому каталозі ОС; ТЕСТОВА БД.
+// Адміністратор налаштовує теги, користувач заповнює форму й отримує PDF із введеними значеннями.
+// Production-збірка клієнта в тимчасовому каталозі ОС; тестова БД.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
@@ -137,7 +136,7 @@ describe('Браузер: налаштування тегів адміністр
   };
 
   test('повний сценарій: завантаження → налаштування тегів → форма → перегляд → PDF', async () => {
-    // ---- Адміністратор ----
+    // Адміністратор.
     const { page: a, ctx: actx } = await session('tags-admin@t.test');
     await go(a, 'Адміністрування');
     const file = path.join(work, 'akt.html');
@@ -146,7 +145,7 @@ describe('Браузер: налаштування тегів адміністр
     await (await a.$('input[type=file]')).uploadFile(file);
     await (await a.waitForSelector('.two-panel ::-p-text(Завантажити)')).click();
     assert.match(await toast(a), /Шаблон завантажено/);
-    // Таблиця шаблонів адмін-панелі (P2-C): рядок шаблону й кнопки в колонці «Дії».
+    // Таблиця шаблонів адмін-панелі: рядок шаблону й кнопки в колонці «Дії».
     await a.waitForSelector('tr[data-template="Акт звірки"]');
     const rowAction = label =>
       a.evaluate(l => {
@@ -190,7 +189,7 @@ describe('Браузер: налаштування тегів адміністр
     assert.deepEqual(a.errors, []);
     await actx.close();
 
-    // ---- Користувач ----
+    // Користувач.
     const { page: u, ctx: uctx } = await session('tags-user@t.test');
     // Каталог завантажується окремим запитом після входу — чекаємо на картку шаблону.
     await u.waitForFunction(() =>

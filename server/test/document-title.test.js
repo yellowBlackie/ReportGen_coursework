@@ -1,7 +1,4 @@
-// Заголовок документа звіту і формат періоду (без БД).
-//  - автоматичний <h1> із назвою шаблону не дублює перший заголовок шаблону з тим самим текстом;
-//    заголовки, додані користувачем, не видаляються; <title> (метадані PDF) лишається завжди;
-//  - period_start/period_end показуються як ДД.ММ.РРРР, а фільтри date_from/date_to лишаються ISO.
+// Заголовок документа звіту і формат дат періоду (без БД).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { documentHtml, blocksToHtml, formatUaDate } from '../src/template.js';

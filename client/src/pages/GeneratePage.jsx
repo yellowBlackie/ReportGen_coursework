@@ -5,8 +5,7 @@ import { Button, SheetPreview } from '../components/common.jsx';
 import { ParameterForm, validateParams } from '../components/ParameterForm.jsx';
 import { SubscriptionForm, kyivDateTime } from '../subscriptions/Subscriptions.jsx';
 
-// Генерація звіту за шаблоном: форма параметрів, HTML-перегляд, точні сторінки PDF, завантаження PDF
-// і створення розсилки. Новий екземпляр для кожного відкриття шаблону (key у App), тож стан не переноситься.
+// Новий екземпляр для кожного шаблону (key у App), тож стан між шаблонами не переноситься.
 export function GeneratePage({ template, fields, templates, notify, onBack }) {
   const [parameters, setParameters] = useState({}),
     [preview, setPreview] = useState(''),
@@ -30,7 +29,7 @@ export function GeneratePage({ template, fields, templates, notify, onBack }) {
       active.current = false;
     };
   }, []);
-  // Перевірка форми перед будь-яким запитом; помилка сервера з полем field підсвічує відповідне поле.
+  // Помилка сервера з field підсвічує відповідне поле.
   const checkForm = () => {
     const errs = validateParams(fields, parameters);
     setFieldErrors(errs);
@@ -75,7 +74,7 @@ export function GeneratePage({ template, fields, templates, notify, onBack }) {
       setBusy(false);
     }
   }
-  // Точні сторінки: справжній PDF лише за явним натисканням (без автоматичного оновлення при зміні полів).
+  // Справжній PDF — лише за явним натисканням, без автооновлення.
   async function pdfPreview() {
     if (!checkForm()) return;
     setBusy(true);

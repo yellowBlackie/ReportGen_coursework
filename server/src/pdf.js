@@ -2,8 +2,7 @@ import puppeteer from 'puppeteer-core';
 import { HttpError } from './errors.js';
 import { CONTENT_WIDTH_PX, FIT_TABLES_SCRIPT } from './template.js';
 
-// Захист від перевантаження: кожен PDF рендериться в окремому процесі Chrome, але одночасно
-// працює не більше maxConcurrent процесів, а черга очікування обмежена за довжиною та часом.
+// Кожен PDF рендериться в окремому процесі Chrome; кількість процесів і черга обмежені.
 const envInt = (name, fallback, min = 1) => {
   const n = Number.parseInt(process.env[name], 10);
   return Number.isFinite(n) && n >= min ? n : fallback;
@@ -19,7 +18,7 @@ const TIMEOUT_MESSAGE =
   'Не вдалося сформувати PDF за відведений час. Спробуйте зменшити період звіту або повторіть пізніше.';
 const busy = () => Object.assign(new HttpError(503, BUSY_MESSAGE), { retryAfter: 30 });
 
-// Простий семафор з обмеженою чергою (FIFO). Слот звільняється завжди — і після успіху, і після помилки.
+// Семафор з обмеженою чергою (FIFO); слот звільняється і після помилки.
 export function createLimiter({ maxConcurrent, maxQueue, queueTimeoutMs }) {
   let running = 0;
   const queue = [];
@@ -61,9 +60,8 @@ function chromeExecutable() {
   if (!executablePath) throw new Error('Укажіть PUPPETEER_EXECUTABLE_PATH у server/.env (шлях до Chrome)');
   return executablePath;
 }
-// Другий рівень захисту від SSRF: увесь мережевий трафік Chrome (включно з loopback) спрямовується
-// на неіснуючий проксі. Це блокує і ті запити, які не проходять через перехоплення Puppeteer
-// (наприклад, <link rel="prefetch">). Перевірено тестом test/pdf-chrome.test.js.
+// Другий рівень захисту від SSRF: весь трафік Chrome іде на неіснуючий проксі, що блокує і запити
+// повз перехоплення Puppeteer (наприклад, <link rel="prefetch">). Див. test/pdf-chrome.test.js.
 const CHROME_ARGS = [
   '--disable-dev-shm-usage',
   '--disable-background-networking',
@@ -75,15 +73,15 @@ const CHROME_ARGS = [
   '--no-default-browser-check',
   '--proxy-server=127.0.0.1:9',
   '--proxy-bypass-list=<-loopback>',
-  // Менше пам'яті (важливо для 512 МБ на безкоштовному хостингу; виміряно: пік ≈ −40 %): друк PDF не використовує
-  // GPU, а ізоляція сайтів зайва — у документі звіту вимкнено JavaScript і заблоковано мережу.
+  // Економія пам'яті (пік ≈ −40 %, важливо для 512 МБ): GPU для друку не потрібен, а ізоляція сайтів
+  // зайва, бо JavaScript вимкнено і мережу заблоковано.
   '--disable-gpu',
   '--disable-software-rasterizer',
   '--renderer-process-limit=1',
   '--disable-features=site-per-process',
 ];
 
-// Закриває браузер; якщо коректне закриття зависло — примусово завершує процес Chrome.
+// Якщо close() зависає, процес Chrome завершується примусово.
 async function closeBrowser(browser) {
   const proc = browser.process();
   let timer;
@@ -104,24 +102,21 @@ async function closeBrowser(browser) {
 async function renderPage(browser, html) {
   const page = await browser.newPage();
   await page.setJavaScriptEnabled(false);
-  // Жодних мережевих запитів: дозволено лише сам документ (about:blank) і вбудовані data: URL.
-  // Це захищає від SSRF і витоку даних через <img>, <link>, CSS url() тощо в шаблонах.
+  // Дозволені лише about:blank і data: URL — захист від SSRF і витоку даних через <img>, <link>, CSS url().
   await page.setRequestInterception(true);
   page.on('request', request => {
     const url = request.url();
     if (url === 'about:blank' || url.startsWith('data:')) request.continue();
-    // Спроба перейти на іншу сторінку (meta refresh, iframe): 204 залишає браузер на поточному
-    // документі, тож друк PDF не зривається, а зовнішній запит не виконується.
+    // 204 лишає браузер на поточному документі, тож meta refresh чи iframe не зривають друк.
     else if (request.isNavigationRequest()) request.respond({ status: 204, body: '' });
     else request.abort('blockedbyclient');
   });
-  // Розкладка як у друку: ширина вікна дорівнює ширині області вмісту A4, діють правила @media print.
+  // Ширина вікна дорівнює ширині вмісту A4, діють правила @media print.
   await page.setViewport({ width: CONTENT_WIDTH_PX, height: 1100 });
   await page.emulateMediaType('print');
   await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 0 });
-  // Таблиці, що не вміщуються по ширині (довгі слова, багато колонок), інакше були б обрізані правим полем.
-  // Скрипти сторінки вимкнені; ця перевірка виконується через DevTools і лише додає клас rg-fit.
-  // Той самий код, що й у попередньому перегляді (template.js), — однакове рішення для широких таблиць.
+  // Інакше широкі таблиці обрізалися б правим полем. Скрипти сторінки вимкнені, тому код
+  // виконується через DevTools.
   await page.evaluate(FIT_TABLES_SCRIPT);
   return page.pdf({ format: 'A4', printBackground: true, preferCSSPageSize: true, timeout: 0 });
 }
@@ -133,16 +128,16 @@ export function createPdfRenderer(options = {}) {
   let lastPid = null;
 
   async function renderOnce(html) {
-    // Шлях визначається до створення таймера: якщо його не задано, помилка повертається одразу,
-    // а не залишає активний таймер з необробленим rejection (у Node 22 це завершило б процес).
+    // Шлях перевіряємо до створення таймера: інакше лишився б необроблений rejection,
+    // який у Node 22 завершує процес.
     const executablePath = chromeExecutable();
     let timer;
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new HttpError(503, TIMEOUT_MESSAGE)), config.renderTimeoutMs);
     });
-    timeout.catch(() => {}); // rejection обробляється через Promise.race нижче; це лише страховка
+    timeout.catch(() => {}); // страховка від unhandled rejection, обробка — у Promise.race
     let browser = null;
-    // Запуск браузера теж враховується в загальний тайм-аут.
+    // Тайм-аут охоплює і запуск браузера.
     const launching = puppeteer
       .launch({
         executablePath,
@@ -161,7 +156,7 @@ export function createPdfRenderer(options = {}) {
       return await Promise.race([renderPage(b, html), timeout]);
     } finally {
       clearTimeout(timer);
-      // Якщо тайм-аут настав під час запуску, браузер закривається, щойно запуск завершиться.
+      // Якщо тайм-аут настав під час запуску, браузер закриється, щойно запуститься.
       const release = async b => {
         await closeBrowser(b);
         openBrowsers.delete(b);

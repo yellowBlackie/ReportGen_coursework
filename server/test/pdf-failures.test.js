@@ -1,6 +1,4 @@
-// Збої Chrome: не запускається, зависає під час запуску, аварійно завершується під час рендера.
-// Перевіряється, що слот черги звільняється, процеси не залишаються, а Promise rejection не губляться.
-// БД не використовується.
+// Збої Chrome: слот черги звільняється, процеси не лишаються, rejection не губляться. Без БД.
 import 'dotenv/config';
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';

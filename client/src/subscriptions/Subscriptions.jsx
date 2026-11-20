@@ -4,8 +4,7 @@ import { api } from '../api.js';
 import { Button, Modal } from '../components/common.jsx';
 import { ParameterForm, validateParams } from '../components/ParameterForm.jsx';
 
-// ---- Розсилка звітів ----
-// Розклад задається й показується за київським часом; сервер повторно перевіряє всі значення.
+// Розклад задається й показується за київським часом.
 export const KYIV_DATETIME = new Intl.DateTimeFormat('uk-UA', {
   timeZone: 'Europe/Kyiv',
   weekday: 'short',
@@ -36,7 +35,7 @@ export const PERIOD_HINTS = {
   previous_month: 'Дати звіту — з 1-го по останнє число попереднього місяця.',
 };
 
-// processing/sending — запуск виконується зараз (формування звіту / надсилання листа).
+// processing/sending — запуск виконується зараз.
 export const MAIL_STATUS = {
   sent: ['Надіслано', ''],
   error: ['Помилка надсилання', 'blocked'],
@@ -71,7 +70,7 @@ export function subscriptionState(s) {
 
 export const DATE_KEYS = ['date_from', 'date_to'];
 
-// Форма створення або редагування підписки. initial — шаблон і параметри зі сторінки генерації.
+// initial — шаблон і параметри зі сторінки генерації.
 export function SubscriptionForm({ templates, subscription, initial, notify, onClose, onSaved }) {
   const editing = Boolean(subscription);
   const [templateId, setTemplateId] = useState(subscription?.template_id || initial?.templateId || '');
@@ -548,9 +547,8 @@ export function Subscriptions({ notify, templates }) {
             e instanceof TypeError ? 'немає зв’язку із сервером. Перевірте підключення до мережі' : e.message,
           );
       });
-  // useEffect має повертати лише функцію очищення: якщо передати load напряму, React отримає Promise і під час
-  // розмонтування спробує викликати його як функцію (білий екран). mounted — щоб відповіді, що надійшли після
-  // виходу зі сторінки, не оновлювали стан і не показували помилок.
+  // useEffect має повертати лише функцію очищення: якщо передати load напряму, React під час
+  // розмонтування викличе Promise як функцію (білий екран). mounted не дає пізнім відповідям оновлювати стан.
   useEffect(() => {
     mounted.current = true;
     load();

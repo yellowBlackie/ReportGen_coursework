@@ -41,7 +41,7 @@ export function createSmtpTransport() {
     auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
   });
 }
-// Момент «зараз»: Date, або (для сумісності з тестами) київський час {date,time}.
+// Тести передають київський час {date,time} замість Date.
 function toInstant(now) {
   if (now instanceof Date) return now;
   if (now && typeof now === 'object' && now.date && now.time) {
@@ -52,14 +52,12 @@ function toInstant(now) {
   return new Date();
 }
 
-// Параметри потрібні лише для тестів (mock-транспорт, підміна генерації PDF і часу);
-// у робочому режимі використовуються SMTP із server/.env, справжній toPdf і поточний час.
-// Захист від паралельної обробки: прапорець у процесі, advisory-блокування PostgreSQL між процесами
-// і захоплення кожного запуску умовним UPDATE (next_run_at має збігатися з прочитаним значенням).
+// Параметри підміняються лише в тестах. Від паралельної обробки захищають прапорець running,
+// advisory-блокування й умовний UPDATE кожного запуску.
 export async function runScheduledMail({ transport, renderPdf = toPdf, now } = {}) {
   if (running) return;
   running = true;
-  // БД недоступна: перевірка відкладається до наступного тику (раз на хвилину), причина — у журналі.
+  // Без БД перевірку відкладаємо до наступного тику.
   const client = await pool.connect().catch(err => {
     console.error('Scheduler: БД недоступна, перевірку розсилок відкладено:', err.message);
     return null;
@@ -90,11 +88,10 @@ export async function runScheduledMail({ transport, renderPdf = toPdf, now } = {
   }
 }
 
-// ---- Розклад на основі next_run_at (міграція 005) ----
+// Розклад на основі next_run_at (міграція 005).
 async function runDue({ transport, renderPdf, at }) {
   await recoverInterrupted(at);
-  // Нові, змінені або відновлені підписки: найближчий запуск не раніше за поточну хвилину.
-  // Уже виконаний запуск (last_run_key, зокрема зі старої схеми до міграції 005) не повторюється.
+  // Нові або змінені підписки; уже виконаний слот (last_run_key) не повторюється.
   const fresh = await query(
     'SELECT id,frequency,day_of_week,day_of_month,send_at,last_run_key FROM subscriptions WHERE active AND next_run_at IS NULL',
   );
@@ -110,14 +107,9 @@ async function runDue({ transport, renderPdf, at }) {
   );
   for (const s of due.rows) await processDue(s, { transport, renderPdf, at });
 }
-// Відновлення після аварійного завершення процесу планувальника.
-// Кожен захоплений запуск одразу має запис у журналі: processing (формування звіту, SMTP ще не викликався)
-// або sending (виклик SMTP почався). Якщо процес аварійно завершився, такий запис лишається незавершеним.
-// Функція виконується під advisory-блокуванням планувальника, тому інший процес зараз не працює і всі
-// незавершені записи належать процесам, що вже завершилися.
-//  - processing: лист точно не надсилався — запуск повторюється (в межах 3 спроб і 24 год, поки не настав
-//    наступний плановий запуск і підписку не змінено);
-//  - sending: невідомо, чи SMTP-сервер прийняв лист, — повтор не виконується, щоб не продублювати лист.
+// Після аварії лишаються записи processing (лист не надсилався, запуск можна повторити)
+// або sending (невідомо, чи лист доставлено, тому не повторюємо). Під advisory-блокуванням
+// усі такі записи належать уже завершеним процесам.
 const PROCESSING_RE =
   /^Формування звіту за запуск (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) \(спроба (\d) з 3\)/;
 const INTERRUPTED = 'Формування звіту перервано аварійним завершенням планувальника (лист не надсилався)';
@@ -139,7 +131,7 @@ async function recoverInterrupted(at) {
     }
     const m = PROCESSING_RE.exec(r.log_details || '');
     const slot = m && kyivToUtc(+m[1], +m[2], +m[3], +m[4], +m[5]);
-    const attempt = m ? Number(m[6]) : RETRY_DELAYS_MIN.length + 1; // номер перерваної спроби (1…3)
+    const attempt = m ? Number(m[6]) : RETRY_DELAYS_MIN.length + 1;
     let reason = '';
     if (!r.id || !r.active) reason = '; підписку призупинено або видалено — повтор не виконується';
     else if (!slot || attempt > RETRY_DELAYS_MIN.length) reason = `; спроб: ${attempt}, повтори вичерпано`;
@@ -148,7 +140,7 @@ async function recoverInterrupted(at) {
     else if (!r.next_run_at || new Date(r.next_run_at) <= at)
       reason = '; розклад змінено або настав наступний запуск — повтор не виконується';
     if (!reason) {
-      // Повтор одразу на цьому тику. Перенесення розкладу й оновлення журналу — одним атомарним запитом.
+      // Повтор одразу на цьому тику; розклад і журнал оновлюються одним запитом.
       const retried = await query(
         `WITH u AS (UPDATE subscriptions SET next_run_at=$2,retry_slot=$3,retry_attempt=$4 WHERE id=$1 AND active AND next_run_at=$5 RETURNING id)
     UPDATE mail_logs SET status='retry',details=$7,created_at=now() WHERE id=$6 AND status='processing' AND EXISTS(SELECT 1 FROM u) RETURNING id`,
@@ -169,20 +161,19 @@ async function recoverInterrupted(at) {
   }
 }
 class PermanentError extends Error {}
-// Запуск свідомо не виконується (шаблон не опублікований, обліковий запис заблоковано): статус skipped, без повторів.
+// Свідомий пропуск запуску: skipped, без повторів.
 class SkipError extends Error {}
-// Налаштування підписки несумісні з поточним шаблоном: статус config_error, без повторів.
+// Налаштування несумісні з шаблоном: config_error, без повторів.
 class ConfigError extends Error {}
 async function processDue(s, { transport, renderPdf, at }) {
   const atMs = at.getTime(),
     isRetry = Boolean(s.retry_slot);
-  // Запланований запуск, до якого належить ця спроба. Для пропущених запусків береться останній,
-  // що вже настав: надсилається один лист, а період обчислюється від його запланованого часу.
+  // Із кількох пропущених запусків надсилаємо лише останній, і період рахується від нього.
   let slot = isRetry ? new Date(s.retry_slot) : latestOccurrence(s, at);
   if (!slot || slot < new Date(s.next_run_at)) slot = new Date(s.next_run_at);
   const nextRegular = nextOccurrence(s, new Date(Math.max(slot.getTime(), atMs) + 60000));
   const attempt = isRetry ? s.retry_attempt : 0;
-  // Цей слот уже виконано (наприклад, старим планувальником до міграції 005): лише переносимо розклад далі.
+  // Слот уже виконано (наприклад, до міграції 005) — лише переносимо розклад.
   if (!isRetry && s.last_run_key && String(s.last_run_key).trim() === slotKey(slot)) {
     await query(
       'UPDATE subscriptions SET next_run_at=$3,retry_slot=NULL,retry_attempt=0 WHERE id=$1 AND active AND next_run_at=$2',
@@ -190,11 +181,8 @@ async function processDue(s, { transport, renderPdf, at }) {
     );
     return;
   }
-  // Захоплення: переносимо next_run_at до відправлення. Якщо інший процес або користувач уже змінив підписку,
-  // рядок не оновиться і цей запуск пропускається — лист не дублюється.
-  // Звичайний запуск додатково не захоплюється, якщо цей самий слот уже виконано (last_run_key).
-  // Разом із захопленням (одним запитом, атомарно) створюється запис журналу processing — після аварійного
-  // завершення процесу запуск не зникає безслідно (див. recoverInterrupted).
+  // next_run_at переносимо до відправлення: якщо підписку вже змінили, рядок не оновиться і лист
+  // не продублюється. Запис processing створюється тим самим запитом (див. recoverInterrupted).
   const claim = await query(
     `WITH c AS (UPDATE subscriptions SET next_run_at=$3,retry_slot=NULL,retry_attempt=0,last_run_key=$4
   WHERE id=$1 AND active AND next_run_at=$2${isRetry ? '' : ' AND last_run_key IS DISTINCT FROM $4'} RETURNING id)
@@ -209,7 +197,7 @@ async function processDue(s, { transport, renderPdf, at }) {
   );
   if (!claim.rowCount) return;
   const logId = claim.rows[0].id;
-  // Підсумок запуску записується в той самий рядок журналу (якщо підписку тим часом видалили — рядка вже немає).
+  // Якщо підписку тим часом видалили, рядка журналу вже немає.
   const log = (status, details) =>
     query('UPDATE mail_logs SET status=$2,details=$3,created_at=now() WHERE id=$1', [
       logId,
@@ -243,20 +231,20 @@ async function processDue(s, { transport, renderPdf, at }) {
     }
     const period = run.period;
     const pdf = await renderPdf(await makeReportHtml(t, user, run.params));
-    // Остання перевірка перед відправленням: підписку не призупинено й не видалено, шаблон не архівовано.
+    // Поки формувався PDF, підписку могли призупинити, а шаблон — архівувати.
     const still = await query(
       `SELECT 1 FROM subscriptions s JOIN templates t ON t.id=s.template_id WHERE s.id=$1 AND s.active AND t.is_published${await activeTemplateFilter('t')}`,
       [s.id],
     );
     if (!still.rowCount)
       throw new SkipError('Розсилку скасовано: підписку призупинено або шаблон став недоступним');
-    // Дати періоду для читача — у форматі ДД.ММ.РРРР, як у PDF; параметри звіту лишаються в ISO.
+    // У листі дати як у PDF (ДД.ММ.РРРР), у параметрах звіту лишається ISO.
     const text =
       'Автоматично сформований звіт у вкладенні.' +
       (period
         ? `\nЗвітний період: ${formatUaDate(period.date_from)} — ${formatUaDate(period.date_to)}.`
         : '');
-    // З цього моменту результат невідомий до відповіді SMTP: після аварії такий запуск не повторюється.
+    // Після цього статусу аварійний запуск уже не повторюється.
     await query("UPDATE mail_logs SET status='sending' WHERE id=$1", [logId]);
     try {
       await (transport || createSmtpTransport()).sendMail({
@@ -275,11 +263,10 @@ async function processDue(s, { transport, renderPdf, at }) {
     const message = String(err.message);
     if (err instanceof SkipError) return log('skipped', message);
     if (err instanceof ConfigError) return log('config_error', message);
-    // Повторюються лише тимчасові збої SMTP і не частіше, ніж до наступного планового запуску.
+    // Повторюємо лише тимчасові збої SMTP і не пізніше наступного планового запуску.
     if (err.smtp && isTemporarySmtpError(err) && attempt < RETRY_DELAYS_MIN.length) {
       const retryAt = new Date(atMs + RETRY_DELAYS_MIN[attempt] * 60000);
       if (!nextRegular || retryAt < nextRegular) {
-        // Перенесення на повтор і запис у журнал — одним атомарним запитом.
         const updated = await query(
           `WITH u AS (UPDATE subscriptions SET next_run_at=$2,retry_slot=$3,retry_attempt=$4 WHERE id=$1 AND active AND next_run_at=$5 RETURNING id)
      UPDATE mail_logs SET status='retry',details=$7,created_at=now() WHERE id=$6 AND EXISTS(SELECT 1 FROM u) RETURNING id`,
@@ -305,7 +292,7 @@ async function processDue(s, { transport, renderPdf, at }) {
   }
 }
 
-// ---- Попередня поведінка (БД без міграції 005): щодня або щопонеділка в заданий час ----
+// Старий розклад для БД без міграції 005: щодня або щопонеділка.
 async function runLegacy({ transport, renderPdf, now }) {
   const subs = await query(
     `SELECT s.*, u.email,u.role,u.is_blocked,u.token_version,t.is_published FROM subscriptions s JOIN users u ON u.id=s.user_id JOIN templates t ON t.id=s.template_id WHERE s.active AND s.send_at=$1 AND (s.frequency='daily' OR $2='Mon')`,
@@ -314,7 +301,7 @@ async function runLegacy({ transport, renderPdf, now }) {
   for (const s of subs.rows) {
     const key = now.date + 'T' + now.time;
     if (s.last_run_key === key) continue;
-    // Запуск захоплюється до надсилання: після перезапуску процесу в ту саму хвилину лист не дублюється.
+    // Захоплюємо запуск до надсилання, щоб після перезапуску в ту саму хвилину лист не дублювався.
     const claim = await query(
       'UPDATE subscriptions SET last_run_key=$1 WHERE id=$2 AND last_run_key IS DISTINCT FROM $1 RETURNING id',
       [key, s.id],
@@ -349,11 +336,8 @@ async function runLegacy({ transport, renderPdf, now }) {
     });
   }
 }
-// ---- Звернення до БД лише перед запусками (розгортання на безкоштовному Neon) ----
-// Щохвилинний тик не звертається до БД, доки не настав час найближчого запуску (next_run_at, зокрема повтору)
-// або планової повторної перевірки (SCHEDULER_RECHECK_MIN, типово 60 хв). Тоді БД може «засинати» між запусками.
-// Зміни підписок через API цього процесу скидають кеш (wakeScheduler), тож нові й змінені розсилки
-// перевіряються вже на наступному тику. Без міграції 005 (старий розклад) перевірка — щохвилини, як раніше.
+// Між запусками тик не звертається до БД, щоб безкоштовний Neon міг засинати. Після змін через API
+// кеш скидає wakeScheduler; без міграції 005 перевірка щохвилинна.
 const RECHECK_MS = Math.max(1, Number.parseInt(process.env.SCHEDULER_RECHECK_MIN, 10) || 60) * 60000;
 let nextCheckAt = 0,
   wakeSeq = 0;
@@ -374,22 +358,22 @@ async function computeNextCheck(now) {
     const cap = now.getTime() + RECHECK_MS;
     return r.due ? Math.min(new Date(r.due).getTime(), cap) : cap;
   } catch {
+    // БД недоступна — повторимо на наступному тику.
     return 0;
-  } // БД недоступна — повторна спроба на наступному тику
+  }
 }
-// Один тик планувальника. Повертає true, якщо виконувалась перевірка в БД (options — як у runScheduledMail, для тестів).
+// Повертає true, якщо тик звертався до БД.
 export async function schedulerTick(now = new Date(), options = {}) {
   if (nextCheckAt && now.getTime() < nextCheckAt) return false;
   nextCheckAt = 0;
   const seq = wakeSeq;
   await runScheduledMail({ ...options, now });
   const next = await computeNextCheck(now);
-  // Якщо під час перевірки підписку змінили (wakeScheduler), кеш лишається скинутим — перевірка на наступному тику.
+  // Підписку змінили під час перевірки — кеш лишається скинутим.
   if (seq === wakeSeq) nextCheckAt = next;
   return true;
 }
-// node-cron 4: schedule() створює й одразу запускає задачу; noOverlap пропускає запуск,
-// якщо попередній ще не завершився (додатково до прапорця running).
+// У node-cron 4 schedule() одразу запускає задачу; noOverlap не дає запускам накладатися.
 export function startScheduler() {
   return cron.schedule('* * * * *', () => schedulerTick(), { noOverlap: true, name: 'reportgen-mail' });
 }

@@ -1,8 +1,5 @@
-// Календарні розрахунки розсилок у часовому поясі Europe/Kyiv, без сторонніх бібліотек.
-// Розклад задається у місцевому київському часі (send_at «ГГ:ХХ»), моменти запуску зберігаються в UTC.
-// Переходи між літнім і зимовим часом:
-//  - неіснуючий місцевий час (весняний перехід, напр. 03:30) зсувається вперед на годину (04:30);
-//  - неоднозначний час (осінній перехід, 03:30 двічі) — береться перше настання, лист надсилається один раз.
+// Розклад задається в київському часі, моменти запуску зберігаються в UTC. Неіснуючий час весняного
+// переходу зсувається на годину вперед, а з двох однакових моментів восени береться перший.
 export const ZONE = 'Europe/Kyiv';
 const MINUTE = 60000,
   DAY = 86400000;
@@ -16,19 +13,16 @@ const fmt = new Intl.DateTimeFormat('en-GB', {
   hourCycle: 'h23',
 });
 
-// Місцеві дата й час у Києві для моменту (Date або мс).
 export function kyivParts(at) {
   const p = Object.fromEntries(fmt.formatToParts(new Date(at)).map(x => [x.type, x.value]));
   return { y: +p.year, m: +p.month, d: +p.day, h: +p.hour, mi: +p.minute };
 }
 const pad = n => String(n).padStart(2, '0');
 export const isoDate = ({ y, m, d }) => `${y}-${pad(m)}-${pad(d)}`;
-// Зміщення Києва від UTC (мс) у момент ts.
 function offsetAt(ts) {
   const p = kyivParts(ts);
   return Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi) - Math.floor(ts / MINUTE) * MINUTE;
 }
-// Місцевий київський час → момент UTC (з правилами для переходів часу, див. вище).
 export function kyivToUtc(y, m, d, h, mi) {
   const local = Date.UTC(y, m - 1, d, h, mi);
   const offsets = [...new Set([offsetAt(local - 12 * 3600000), offsetAt(local + 12 * 3600000)])];
@@ -39,9 +33,8 @@ export function kyivToUtc(y, m, d, h, mi) {
       return p.y === y && p.m === m && p.d === d && p.h === h && p.mi === mi;
     });
   if (valid.length) return new Date(Math.min(...valid));
-  return new Date(local - offsetAt(local - 12 * 3600000)); // неіснуючий час: зміщення до переходу → на годину пізніше
+  return new Date(local - offsetAt(local - 12 * 3600000));
 }
-// Операції з календарними датами (без часу): дата як {y,m,d}.
 const toDay = ({ y, m, d }) => Date.UTC(y, m - 1, d);
 const fromDay = ms => {
   const t = new Date(ms);
@@ -54,8 +47,8 @@ export const isoWeekday = date => {
   return w === 0 ? 7 : w;
 };
 
-// Чи припадає запуск на цю дату. Щотижневі без дня тижня (старі підписки) — понеділок.
-// Щомісячні: якщо в місяці немає обраного числа (29–31), запуск в останній день місяця.
+// Старі щотижневі підписки без дня тижня — понеділок. Якщо в місяці немає обраного числа,
+// запуск в останній день місяця.
 export function runsOn(schedule, date) {
   if (schedule.frequency === 'daily') return true;
   if (schedule.frequency === 'weekly') return isoWeekday(date) === (schedule.day_of_week || 1);
@@ -75,7 +68,6 @@ const runAt = (schedule, date) => {
   return kyivToUtc(date.y, date.m, date.d, h, mi);
 };
 
-// Найближчий запуск не раніше за from (з точністю до хвилини).
 export function nextOccurrence(schedule, from) {
   const floor = Math.floor(new Date(from).getTime() / MINUTE) * MINUTE;
   let date = kyivParts(floor);
@@ -87,23 +79,19 @@ export function nextOccurrence(schedule, from) {
   }
   return null;
 }
-// Ключ запланованого запуску (місцевий київський час «РРРР-ММ-ДДTГГ:ХХ»). Збігається з форматом
-// last_run_key попередньої версії планувальника, тому вже виконаний запуск розпізнається після міграції 005.
+// Формат збігається з last_run_key старого планувальника, тому виконаний запуск розпізнається після міграції 005.
 export const kyivLabel = at => {
   const p = kyivParts(at);
   return `${isoDate(p)} ${pad(p.h)}:${pad(p.mi)}`;
 };
 export const slotKey = at => kyivLabel(at).replace(' ', 'T');
-// Перший запуск нової, зміненої, відновленої або перенесеної зі старої схеми підписки: найближчий
-// не раніше за поточну хвилину, крім запуску, який уже виконано (last_run_key) — щоб лист не продублювався,
-// якщо підписку змінили або відновили в ту саму хвилину, коли її щойно надіслано.
+// Пропускаємо вже виконаний слот, щоб не продублювати лист, якщо підписку змінили в ту саму хвилину.
 export function initialRun(schedule, at) {
   let t = nextOccurrence(schedule, at);
   if (t && schedule.last_run_key && slotKey(t) === String(schedule.last_run_key).trim())
     t = nextOccurrence(schedule, t.getTime() + MINUTE);
   return t;
 }
-// Останній запуск, що вже настав (не пізніше at).
 export function latestOccurrence(schedule, at) {
   const ts = new Date(at).getTime();
   let date = kyivParts(ts);
@@ -116,8 +104,7 @@ export function latestOccurrence(schedule, at) {
   return null;
 }
 
-// Звітний період для запуску slot (обчислюється від ЗАПЛАНОВАНОГО часу, а не від фактичного надсилання).
-// Попередній тиждень — календарний тиждень понеділок–неділя, що передує тижню запуску.
+// Період рахується від запланованого часу, а не від фактичного надсилання. Тиждень — понеділок–неділя.
 export const REPORT_PERIODS = ['fixed', 'previous_day', 'previous_week', 'previous_month'];
 export function reportPeriod(mode, slot) {
   const p = kyivParts(slot),
@@ -138,8 +125,7 @@ export function reportPeriod(mode, slot) {
   return null;
 }
 
-// Тимчасові збої SMTP (повторюються): відповіді 4xx та мережеві помилки. Постійні (5xx, автентифікація,
-// некоректна адреса) не повторюються.
+// 4xx і мережеві помилки повторюємо; 5xx, помилки автентифікації й адреси — ні.
 const TEMPORARY_CODES = new Set([
   'ECONNECTION',
   'ETIMEDOUT',
@@ -158,7 +144,7 @@ export function isTemporarySmtpError(err) {
   if (code >= 500) return false;
   return TEMPORARY_CODES.has(err?.code);
 }
-// Повтори після тимчасового збою: через 15 і 60 хвилин (усього не більше 3 спроб).
+// Разом із першою спробою — не більше трьох.
 export const RETRY_DELAYS_MIN = [15, 60];
-// Догінний лист після простою — лише якщо із запланованого часу минуло не більше 24 годин.
+// Пропущений через простій лист надсилаємо лише протягом 24 годин.
 export const CATCH_UP_MS = 24 * 3600000;

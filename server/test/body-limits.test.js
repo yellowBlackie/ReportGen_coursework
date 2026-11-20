@@ -1,9 +1,4 @@
-// P2-E.1: розмір тіла й порядок обробки для збереження шаблонів і редагування HTML.
-//  - тіло POST /api/templates, PUT /api/templates/:id (до 1 МБ) і PUT /api/templates/:id/content (до 5 МБ)
-//    розбирається лише ПІСЛЯ авторизації: неавторизований запит отримує 401, навіть із великим чи некоректним тілом;
-//  - шаблон із максимально дозволеним вмістом (40 блоків по 4000 символів кирилицею) зберігається й відкривається;
-//  - перевищення розміру — 413 з безпечним повідомленням; інші маршрути — з попереднім глобальним лімітом.
-// Лише тестова БД.
+// Великі тіла шаблонів розбираються лише після авторизації; перевищення ліміту — 413. Лише тестова БД.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness } from './support/harness.js';
@@ -80,7 +75,7 @@ describe('Розмір тіла й порядок обробки (P2-E.1)', { sk
       body: { name: 'Максимальний (ред.)', blocks },
     });
     assert.equal(upd.status, 200, upd.text);
-    // Валідація блоків лишилася: 41 блок або 4001 символ — 400.
+    // 41 блок або 4001 символ відхиляє валідація (400).
     h.assertSafeError(
       await h.api('POST', '/api/templates', {
         user,
@@ -112,7 +107,6 @@ describe('Розмір тіла й порядок обробки (P2-E.1)', { sk
       })
     ).json.template;
     h.assertSafeError(await h.api('PUT', '/api/templates/' + mine.id, { user, raw: big }), 413);
-    // Права доступу без змін.
     h.assertSafeError(
       await h.api('PUT', '/api/templates/' + mine.id, { user: other, body: { name: 'Чуже' } }),
       404,
@@ -125,7 +119,7 @@ describe('Розмір тіла й порядок обробки (P2-E.1)', { sk
     ).json.template;
     h.assertSafeError(await h.api('PUT', '/api/templates/' + pub.id, { user, body: { name: 'Чуже' } }), 403);
     h.assertSafeError(await h.api('PUT', '/api/templates/' + RANDOM, { user, body: { name: 'x' } }), 404);
-    // HTML імпортованого шаблону: до 5 МБ — дозволено (як раніше), понад — 413; чужий — 403/404; очищення працює.
+    // HTML імпортованого шаблону: до 5 МБ — так, більше — 413; чужий — 403/404.
     const t = await imported();
     const ok = await h.api('PUT', `/api/templates/${t.id}/content`, {
       user: admin,

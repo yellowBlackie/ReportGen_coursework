@@ -1,4 +1,4 @@
-// Імпорт шаблонів: що зберігається з HTML і DOCX та що гарантовано вирізається. Без БД і без Chrome.
+// Що зберігається з HTML і DOCX під час імпорту, а що вирізається. Без БД і Chrome.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sanitizeTemplateHtml, docxToHtml } from '../src/importer.js';

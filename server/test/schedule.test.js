@@ -1,4 +1,4 @@
-// P2-D: календарні розрахунки розсилок у часовому поясі Europe/Kyiv (без БД).
+// Календарні розрахунки розсилок у Europe/Kyiv (без БД).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {

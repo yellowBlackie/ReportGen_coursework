@@ -1,5 +1,4 @@
-// Email автора шаблону (owner_email) — персональні дані: у відповіді GET /api/templates/:id його бачать лише
-// власник шаблону й адміністратор, а не будь-який користувач, що відкрив опублікований шаблон. Лише тестова БД.
+// owner_email у GET /api/templates/:id бачать лише власник шаблону й адміністратор. Лише тестова БД.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness } from './support/harness.js';

@@ -1,7 +1,4 @@
-// P2-E: попередній перегляд незбережених змін (draft-preview / draft-pdf-preview).
-// Перевіряє: авторизацію й права, ту саму валідацію й очищення, що й під час збереження, екранування маркерів
-// і значень, відсутність записів у БД, окремий ліміт HTML-перегляду й суворіший PDF-ліміт, багатосторінковий PDF.
-// Лише тестова БД.
+// Перегляд незбережених змін (draft-preview / draft-pdf-preview). Лише тестова БД.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness, chromeAvailable } from './support/harness.js';
@@ -107,9 +104,9 @@ describe('Попередній перегляд чернеток (P2-E)', { skip
         }),
         429,
       );
-    // Ліміт діє ДО перевірки й очищення HTML: некоректний вміст отримує 429, а не 400.
+    // Ліміт діє до перевірки й очищення HTML: некоректний вміст отримує 429, а не 400.
     h.assertSafeError(await draft({ template_id: t.id, content_html: 12345 }, a), 429);
-    // Перегляд блоків конструктора — окремий ліміт (120/хв у робочому режимі).
+    // Для блоків конструктора — окремий ліміт.
     assert.equal((await draft({ blocks: [{ type: 'text', content: 'x' }] }, a)).status, 200);
     // Ліміт — для кожного користувача окремо.
     const b = await h.createUser('dp-html-limit2@t.test', { role: 'admin' });
@@ -133,7 +130,7 @@ describe('Попередній перегляд чернеток (P2-E)', { skip
     assert.match(html, /<td>SF-1<\/td><td>ТОВ «Весна»<\/td>/);
     assert.match(html, /5350\.00/);
     assert.equal(meta.total_count, 2);
-    // Той самий документ, що дає збережений шаблон (окрім маркерів): зберігаємо й порівнюємо перегляд.
+    // Порівнюємо з переглядом збереженого шаблону: документ має збігатися, крім маркерів.
     const saved = (await h.api('POST', '/api/templates', { user, body: { name: 'Чернетка', blocks } })).json
       .template;
     const real = (
@@ -277,7 +274,7 @@ describe('Попередній перегляд чернеток (P2-E)', { skip
     const body = r.json.html.split('<body>')[1];
     assert.doesNotMatch(body, /<script|onclick|javascript:|evil\.example|<iframe/i);
     assert.match(body, /Текст для ‹manager_name›/);
-    // Вміст — саме той, що дало б збереження (sanitizeTemplateHtml), з підставленими значеннями.
+    // Вміст той самий, що дало б збереження, з підставленими значеннями.
     const clean = sanitizeTemplateHtml(raw).replace('{{manager_name}}', '‹manager_name›');
     assert.ok(body.includes(clean), 'той самий результат очищення');
     assert.deepEqual(await snapshot(), before, 'шаблон і БД не змінилися');
@@ -322,7 +319,7 @@ describe('Попередній перегляд чернеток (P2-E)', { skip
     assert.match(r.json.html, /‹ПІБ менеджера›/);
     assert.match(r.json.html, /‹region›/);
     assert.deepEqual(await snapshot(), before);
-    // Збереження блоків без тегу manager_name прибирає його налаштування (так само, як для HTML-шаблонів).
+    // Збереження блоків без тегу manager_name прибирає його налаштування, як і для HTML.
     assert.equal(
       (
         await h.api('PUT', '/api/templates/' + saved.id, {

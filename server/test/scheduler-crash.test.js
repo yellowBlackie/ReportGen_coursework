@@ -1,6 +1,5 @@
-// P2-D.1: аварійне завершення процесу планувальника після захоплення запуску, але до надсилання листа.
-// Планувальник працює в окремому процесі, який примусово завершується на етапі генерації PDF або SMTP.
-// Лише тестова БД і mock-транспорт: реальні листи не надсилаються.
+// Аварійне завершення планувальника між захопленням запуску й надсиланням листа.
+// Лише тестова БД і mock-транспорт.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -13,7 +12,7 @@ const { runScheduledMail } = h.skip ? {} : await import('../src/scheduler.js');
 const WORKER = new URL('./support/crashWorker.mjs', import.meta.url);
 const K = (y, m, d, hh, mi) => kyivToUtc(y, m, d, hh, mi);
 
-// Запускає планувальник в окремому процесі й «аварійно» завершує його, щойно той дійде до етапу stage.
+// Завершує процес планувальника, щойно той дійде до етапу stage.
 function crashAt(at, stage) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [fileURLToPath(WORKER), at.toISOString(), stage], {

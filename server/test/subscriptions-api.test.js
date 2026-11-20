@@ -1,5 +1,4 @@
-// P2-D: API керування підписками — розклад, динамічний період, права доступу, ліміт, конкурентні операції.
-// Лише тестова БД (reportgen_test); листи не надсилаються.
+// API підписок: розклад, динамічний період, права, ліміт, конкурентні операції. Лише тестова БД.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness } from './support/harness.js';

@@ -1,5 +1,4 @@
-// Імпорт HTML/DOCX (Multer 2) та звичайна генерація звітів за стандартних лімітів.
-// Працює тільки з окремою тестовою БД.
+// Імпорт HTML/DOCX і звичайна генерація звітів за стандартних лімітів. Лише тестова БД.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';

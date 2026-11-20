@@ -3,13 +3,12 @@ import { useState } from 'react';
 import { shortDate } from '../api.js';
 import { Button, iconFor } from '../components/common.jsx';
 
-// Пошук без урахування регістру: кожне слово запиту має трапитися в назві або описі шаблону.
+// Кожне слово запиту має трапитися в назві або описі (без урахування регістру).
 const matches = (t, words) => {
   const text = `${t.name} ${t.description || ''}`.toLocaleLowerCase('uk');
   return words.every(w => text.includes(w));
 };
 
-// Каталог доступних шаблонів: опубліковані та власні; пошук за назвою й описом (на клієнті, без запитів до API).
 export function Catalog({ user, templates, onOpen, onCreate }) {
   const [query, setQuery] = useState('');
   const words = query.toLocaleLowerCase('uk').split(/\s+/).filter(Boolean);

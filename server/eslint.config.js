@@ -15,7 +15,7 @@ export default [
     },
   },
   {
-    // Код, що виконується в браузері через Puppeteer (page.evaluate / $eval).
+    // Тести передають код у браузер через page.evaluate / $eval.
     files: ['test/**/*.{js,mjs}'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },

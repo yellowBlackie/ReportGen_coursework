@@ -1,5 +1,4 @@
-// Змінні теги шаблону (P2-B): класифікація, налаштування й перевірка значень. Без БД
-// (джерела значень з бази перевіряються в parameters-api.test.js).
+// Класифікація тегів, налаштування й перевірка значень без БД (джерела з бази — у parameters-api.test.js).
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

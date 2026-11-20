@@ -1,6 +1,5 @@
-# Образ API ReportGen для Render (Docker, безкоштовний план). Chromium із пакетів Debian — для генерації PDF
-# (шлях /usr/bin/chromium використовується за замовчуванням у src/pdf.js); шрифти DejaVu і Liberation — для кирилиці.
-# Секрети в образ не потрапляють: їх задають змінними середовища на Render (див. render.yaml і README).
+# Chromium з Debian для PDF (шлях /usr/bin/chromium — типовий у src/pdf.js); DejaVu і Liberation — для кирилиці.
+# Секрети задаються змінними середовища на Render і в образ не потрапляють.
 FROM node:22-bookworm-slim
 
 RUN apt-get update \
@@ -17,7 +16,7 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY src ./src
 COPY sql ./sql
 
-# Запуск без прав root. Render передає порт у змінній PORT (src/index.js її читає).
+# Render передає порт у змінній PORT.
 USER node
 EXPOSE 4000
 CMD ["node","src/index.js"]

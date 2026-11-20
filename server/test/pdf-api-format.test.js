@@ -1,6 +1,5 @@
-// Наскрізна перевірка трьох способів створення звіту через API: HTML-імпорт, DOCX-імпорт, конструктор.
-// PDF отримується з POST /api/templates/:id/pdf і аналізується за вмістом і геометрією.
-// Працює тільки з окремою тестовою БД і реальним Chrome.
+// Три способи створення звіту (HTML, DOCX, конструктор): PDF аналізується за вмістом і геометрією.
+// Лише тестова БД і реальний Chrome.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness, chromeAvailable } from './support/harness.js';
@@ -251,7 +250,7 @@ describe('Звіти через API: HTML, DOCX, конструктор → ре
     const pdf = await pdfFor(c.json.template.id);
     assert.equal(findItems(pdf, /^Звіт про продажі$/).length, 1, 'назва показана один раз');
     assert.ok(findItem(pdf, /^Період: 01\.10\.2026 — 31\.10\.2026$/), 'період у форматі ДД.ММ.РРРР');
-    // Збережені параметри історії лишаються в ISO (машинний формат).
+    // В історії параметри лишаються в ISO.
     const { rows } = await h.query('SELECT parameters FROM reports WHERE template_id=$1', [
       c.json.template.id,
     ]);

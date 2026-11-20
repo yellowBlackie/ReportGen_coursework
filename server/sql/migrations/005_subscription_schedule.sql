@@ -1,7 +1,5 @@
--- P2-D: повноцінний розклад розсилок. Лише додає колонки, індекс і розширює перевірку частоти;
--- наявні записи не оновлюються (значення за замовчуванням зберігають попередню поведінку:
--- щотижнева розсилка без дня тижня = понеділок, звітний період = фіксований з параметрів підписки).
--- Повторне виконання безпечне.
+-- Розширений розклад розсилок. Значення за замовчуванням зберігають стару поведінку: щотижнева
+-- розсилка без дня тижня — понеділок, період — фіксований з параметрів підписки.
 DO $$
 DECLARE c text;
 BEGIN
@@ -16,10 +14,10 @@ END $$;
 -- День тижня ISO (1 = понеділок … 7 = неділя) для щотижневих; число місяця (1–31) для щомісячних.
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS day_of_week smallint CHECK (day_of_week BETWEEN 1 AND 7);
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS day_of_month smallint CHECK (day_of_month BETWEEN 1 AND 31);
--- Звітний період: fixed — дати з параметрів підписки (як раніше); інші — обчислюються від запланованого часу запуску.
+-- fixed — дати з параметрів підписки; інші обчислюються від запланованого часу запуску.
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS report_period varchar(16) NOT NULL DEFAULT 'fixed'
  CHECK (report_period IN ('fixed','previous_day','previous_week','previous_month'));
--- Наступна спроба (запланований запуск або повтор після тимчасового збою SMTP); NULL — обчислюється планувальником.
+-- Наступний запуск або повтор після збою SMTP; NULL — обчислить планувальник.
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS next_run_at timestamptz;
 -- Запланований запуск, для якого виконуються повтори, і номер повтору (0 — звичайний запуск).
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS retry_slot timestamptz;

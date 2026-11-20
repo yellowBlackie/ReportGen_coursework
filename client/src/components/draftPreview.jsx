@@ -3,9 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Button, Modal, SheetPreview } from './common.jsx';
 
-// Попередній перегляд чернетки: запит лише після паузи у введенні (debounce), попередній запит скасовується,
-// а відповідь застосовується тільки якщо вона від останнього запиту (порядковий номер) — пізня відповідь
-// старішого запиту не перезапише новіший результат. Відповідь 429 — автоматичний повтор після паузи.
+// Застосовується лише відповідь на останній запит, тож пізня відповідь не перезапише новіший результат.
+// На 429 — автоматичний повтор після паузи.
 export function useDraftPreview(payload, active, { delay = 600 } = {}) {
   const key = payload ? JSON.stringify(payload) : '';
   const [state, setState] = useState({ html: '', meta: null, error: '', loading: false, shownKey: '' });
@@ -23,7 +22,7 @@ export function useDraftPreview(payload, active, { delay = 600 } = {}) {
   );
   useEffect(() => {
     if (!active || !key) return;
-    // Ця версія вже показана (наприклад, зміну скасовано): старе повідомлення про помилку чи очікування неактуальне.
+    // Цю версію вже показано (наприклад, зміну скасовано), тому старе повідомлення неактуальне.
     if (shown.current === key) {
       seq.current++;
       setState(s => (s.error || s.loading ? { ...s, error: '', loading: false } : s));
@@ -72,7 +71,7 @@ export function useDraftPreview(payload, active, { delay = 600 } = {}) {
   };
 }
 
-// Точні сторінки PDF чернетки (лише за явною дією; суворіший ліміт і спільна черга генерації PDF на сервері).
+// PDF — лише за явною дією: на сервері суворіший ліміт і спільна черга генерації.
 export function useDraftPdf() {
   const [pdf, setPdf] = useState({ url: '', key: '', loading: false });
   const seq = useRef(0);
@@ -101,8 +100,7 @@ export function useDraftPdf() {
   return { ...pdf, make, clear: () => setPdf({ url: '', key: '', loading: false }) };
 }
 
-// Панель перегляду: HTML-аркуш (оновлюється автоматично) або точні сторінки PDF (за кнопкою).
-// delay — пауза після останньої правки перед запитом (у редакторі HTML більша: очищення великого HTML ресурсоємне).
+// У редакторі HTML delay більший: очищення великого HTML на сервері ресурсоємне.
 export function DraftPreviewPane({ payload, active, notify, title = 'Попередній перегляд', delay = 600 }) {
   const preview = useDraftPreview(payload, active, { delay });
   const pdf = useDraftPdf();
@@ -199,7 +197,6 @@ export function DraftPreviewPane({ payload, active, notify, title = 'Попер�
   );
 }
 
-// Підтвердження виходу з незбереженими змінами (вікно застосунку, не системний confirm).
 export function UnsavedConfirm({
   onStay,
   onLeave,

@@ -1,5 +1,4 @@
-// Інтеграційні тести REST API. Працюють ТІЛЬКИ з окремою тестовою БД (<робоча>_test),
-// див. test/support/testDb.js. Робоча база не відкривається і не змінюється.
+// Працює лише з окремою тестовою БД (див. test/support/testDb.js).
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import jwt from 'jsonwebtoken';
@@ -164,7 +163,7 @@ describe('Інтеграційні тести API', { skip }, () => {
       assertSafeError(await api('POST', '/api/templates', { user: admin, raw: 'null' }), 400);
     });
     test('завеликий JSON повертає 413', async () => {
-      // P2-E.1: для збереження шаблонів ліміт тіла 1 МБ (40 блоків по 4000 символів кирилицею мають зберігатися).
+      // 40 блоків по 4000 символів кирилицею мають вміщатися в ліміт 1 МБ.
       assertSafeError(
         await api('POST', '/api/templates', {
           user: admin,

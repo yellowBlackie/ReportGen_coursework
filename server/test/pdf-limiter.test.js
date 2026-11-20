@@ -1,4 +1,4 @@
-// Модульні тести обмежувача одночасних генерацій PDF (без Chrome і без БД).
+// Обмежувач одночасних генерацій PDF (без Chrome і БД).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLimiter } from '../src/pdf.js';

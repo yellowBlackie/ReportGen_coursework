@@ -1,17 +1,9 @@
-// Видалення облікового запису без каскадного видалення чужих даних.
-// Виконується в одній транзакції (разом із перевіркою «останнього адміністратора»):
-//  1) власна історія звітів користувача видаляється (персональні параметри);
-//  2) шаблони, на які спираються інші (опубліковані, з підписками або історією інших користувачів),
-//     архівуються, а підписки інших користувачів на них призупиняються (не видаляються);
-//  3) приватні чернетки, якими ніхто інший не користувався, видаляються;
-//  4) журнали розсилок ВЛАСНИХ підписок видаляються (у тексті помилок SMTP може бути email користувача);
-//     журнали підписок інших користувачів не змінюються;
-//  5) користувач видаляється: його власні підписки — каскадно, owner_id архівних шаблонів стає NULL.
+// Видалення облікового запису не зачіпає чужих даних: шаблони, якими користуються інші, архівуються,
+// а чужі підписки на них призупиняються. Власні дані видаляються в тій самій транзакції.
 import { query } from './db.js';
 import { HttpError } from './errors.js';
 
-// Потрібні міграції 003 (архів) і 004 (owner_id може бути NULL, ON DELETE SET NULL). Без них видалення
-// облікового запису заборонене, щоб не повторилося каскадне видалення шаблонів і чужих підписок.
+// Без міграцій 003 і 004 видалення заборонене, інакше каскад видалив би шаблони й чужі підписки.
 export async function accountDeletionSupported() {
   const { rows } = await query(`SELECT
   EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='templates' AND column_name='deleted_at') AS archive,
@@ -28,16 +20,14 @@ export async function requireAccountDeletion() {
 }
 
 export async function deleteAccountData(client, userId) {
-  // Блокування рядків шаблонів користувача: паралельні архівування, підписки й редагування чекають завершення.
+  // Паралельні архівування, підписки й редагування чекають завершення.
   await client.query('SELECT id FROM templates WHERE owner_id=$1 FOR UPDATE', [userId]);
-  // Блокування власних підписок: планувальник не зможе додати новий запис журналу між його очищенням і
-  // видаленням підписок (інакше лишився б запис без підписки з персональними даними).
+  // Інакше планувальник міг би додати запис журналу між його очищенням і видаленням підписок.
   const ownSubscriptions = (
     await client.query('SELECT id FROM subscriptions WHERE user_id=$1 FOR UPDATE', [userId])
   ).rows.map(r => r.id);
   const ownReports = await client.query('DELETE FROM reports WHERE user_id=$1', [userId]);
-  // Шаблон потрібен іншим, якщо він опублікований або має підписки чи історію інших користувачів
-  // (зокрема знеособлені записи раніше видалених користувачів).
+  // IS DISTINCT FROM враховує й знеособлені записи раніше видалених користувачів.
   const { rows: templates } = await client.query(
     `SELECT t.id,
    (t.is_published
@@ -62,8 +52,7 @@ export async function deleteAccountData(client, userId) {
     ).rowCount;
   }
   if (privateIds.length) await client.query('DELETE FROM templates WHERE id=ANY($1::uuid[])', [privateIds]);
-  // Лише журнали власних підписок (за точним переліком ID); зовнішній ключ mail_logs → subscriptions має
-  // ON DELETE SET NULL і сам журнали не видаляє, тому чужі записи не зачіпаються.
+  // FK mail_logs → subscriptions має ON DELETE SET NULL, тому журнали власних підписок видаляємо явно.
   const ownLogs = ownSubscriptions.length
     ? (await client.query('DELETE FROM mail_logs WHERE subscription_id=ANY($1::uuid[])', [ownSubscriptions]))
         .rowCount

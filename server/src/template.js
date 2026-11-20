@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-// Safe, intentionally limited template engine: variables + repeated blocks only.
+// Навмисно обмежений шаблонізатор: лише змінні та повторювані блоки.
 import { ValidationError } from './errors.js';
 const allowedVariable = /^[a-zA-Z_][a-zA-Z0-9_.]*$/;
 export function escapeHtml(v) {
@@ -22,7 +22,7 @@ export function extractVariables(html) {
 }
 export function renderTemplate(html, data) {
   let out = String(html || '');
-  // Лише підстановка значень, без обчислення виразів; не більше двох проходів вкладеності — без неконтрольованої рекурсії.
+  // Не більше двох рівнів вкладеності, щоб уникнути неконтрольованої рекурсії.
   for (let pass = 0; pass < 2; pass++) {
     const prev = out;
     out = out.replace(/{{#each\s+([a-zA-Z_][a-zA-Z0-9_.]*)\s*}}([\s\S]*?){{\/each}}/g, (_, key, inner) => {
@@ -48,8 +48,7 @@ const MAX_LABEL = 200;
 const isPlainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isOptionalString = (v, max) =>
   v === undefined || v === null || (typeof v === 'string' && v.length <= max);
-// Повідомлення вказують номер блоку (і колонки), а field — «blocks.N» або «blocks.N.columns.M»,
-// щоб конструктор підсвітив саме той блок, де помилка.
+// field вказує на блок і колонку, щоб конструктор підсвітив місце помилки.
 export function validateBlocks(blocks) {
   if (!Array.isArray(blocks) || blocks.length > MAX_BLOCKS)
     throw new ValidationError('Неправильна кількість блоків (максимум 40)', 'blocks');
@@ -104,18 +103,16 @@ export function blocksToHtml(blocks) {
 }
 export const REPORT_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
-// Позначення таблиць, ширших за область вмісту сторінки, класом rg-fit. Один і той самий код виконується
-// у Chrome перед друком PDF (pdf.js) і в попередньому перегляді, тому широкі таблиці виглядають однаково.
+// Позначає таблиці, ширші за сторінку. Той самий код виконується перед друком PDF і в перегляді.
 export const FIT_TABLES_SCRIPT =
   '(()=>{const b=document.body,s=getComputedStyle(b);' +
   'const limit=b.getBoundingClientRect().right-parseFloat(s.paddingRight)-parseFloat(s.borderRightWidth)+0.5;let n=0;' +
   "for(const t of document.querySelectorAll('table'))if(t.getBoundingClientRect().right>limit){t.classList.add('rg-fit');n++;}return n;})()";
 const PREVIEW_SCRIPT = "document.addEventListener('DOMContentLoaded',()=>" + FIT_TABLES_SCRIPT + ');';
-// Попередній перегляд дозволяє лише цей скрипт (за хешем); вміст шаблону скриптів не містить і запускати їх не може.
+// CSP перегляду дозволяє лише цей скрипт за хешем, тож скрипти з шаблону не виконаються.
 export const PREVIEW_SCRIPT_HASH =
   "'sha256-" + createHash('sha256').update(PREVIEW_SCRIPT).digest('base64') + "'";
 export const PREVIEW_CSP = `${REPORT_CSP}; script-src ${PREVIEW_SCRIPT_HASH}`;
-// Текст заголовка для порівняння: без тегів, HTML-сутностей, зайвих пробілів і регістру.
 const headingText = html =>
   String(html)
     .replace(/<[^>]*>/g, '')
@@ -127,54 +124,48 @@ const headingText = html =>
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
-// Назва шаблону виводиться заголовком <h1>, крім випадку, коли сам шаблон починається заголовком із тим самим
-// текстом (інакше назва дублюється, напр. блок «Заголовок» у конструкторі). Заголовки шаблону не змінюються.
+// Назву не дублюємо, якщо шаблон уже починається заголовком із тим самим текстом.
 function titleHeading(inner, title) {
   const first = /^\s*<h([1-3])\b[^>]*>([\s\S]*?)<\/h\1>/i.exec(inner);
   return first && headingText(first[2]) === headingText(escapeHtml(title))
     ? ''
     : `<h1>${escapeHtml(title)}</h1>`;
 }
-// Дата ISO (РРРР-ММ-ДД) у вигляді ДД.ММ.РРРР для показу в звіті; інші значення повертаються без змін.
 export function formatUaDate(value) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? '');
   return m ? `${m[3]}.${m[2]}.${m[1]}` : value;
 }
-// preview:true — HTML для попереднього перегляду в ізольованому iframe (sandbox без allow-same-origin).
+// preview — для iframe із sandbox без allow-same-origin.
 export function documentHtml(inner, title = 'Звіт', notice = '', { preview = false } = {}) {
   const noticeHtml = notice ? `<p class="report-notice">${escapeHtml(notice)}</p>` : '';
-  // CSP забороняє документу звіту будь-які зовнішні запити (зображення, стилі, шрифти, фрейми, скрипти).
+  // CSP забороняє документу звіту будь-які зовнішні запити.
   const csp = preview ? PREVIEW_CSP : REPORT_CSP;
   const script = preview ? `<script>${PREVIEW_SCRIPT}</script>` : '';
   return `<!doctype html><html lang="uk"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><title>${escapeHtml(title)}</title><style>${REPORT_CSS}</style>${script}</head><body>${titleHeading(inner, title)}${noticeHtml}${inner}</body></html>`;
 }
-// Поля сторінки PDF (мм). Ширина області вмісту A4 використовується і в pdf.js для перевірки ширини таблиць.
+// Ширина області вмісту потрібна також pdf.js для перевірки таблиць.
 export const PAGE_MARGIN_MM = 18;
 export const CONTENT_WIDTH_MM = 210 - 2 * PAGE_MARGIN_MM;
 export const CONTENT_WIDTH_PX = Math.ceil((CONTENT_WIDTH_MM / 25.4) * 96);
 const REPORT_CSS = [
-  // Базове оформлення звіту.
   `@page{size:A4;margin:${PAGE_MARGIN_MM}mm}body{font-family:Arial,"Liberation Sans","DejaVu Sans",sans-serif;color:#1d2433;font-size:12px;line-height:1.55}h1,h2{color:#17223b}h1{font-size:25px}h2{font-size:17px}table{border-collapse:collapse;width:100%;margin-top:14px}th,td{border:1px solid #cdd5e2;padding:7px;text-align:left}th{background:#eff2f8}p{white-space:normal}footer{margin-top:20px;color:#74809b}.report-notice{border:1px solid #e3b341;background:#fff8e1;color:#5c4400;padding:8px 10px;border-radius:4px}`,
-  // Поля задає лише @page (без додаткових 8px типового відступу body); довгі слова й адреси переносяться, а не обрізаються.
+  // Поля задає лише @page; довгі слова переносяться, а не обрізаються.
   `body{margin:0;overflow-wrap:break-word}`,
-  // Абзаци всередині клітинок (так mammoth передає клітинки DOCX) не додають зайвих зовнішніх відступів.
+  // mammoth обгортає вміст клітинок DOCX в абзаци — прибираємо їхні відступи.
   `td>p:first-child,th>p:first-child{margin-top:0}td>p:last-child,th>p:last-child{margin-bottom:0}`,
-  // Зображення та блоки не виходять за межі сторінки.
   `img{max-width:100%;height:auto;break-inside:avoid}img,div,p,pre,blockquote{max-width:100%;box-sizing:border-box}pre{white-space:pre-wrap}`,
-  // Розриви сторінок: рядок таблиці не розрізається, заголовок не відривається від наступного вмісту,
-  // шапка таблиці (thead) повторюється на кожній сторінці.
+  // thead повторюється на кожній сторінці PDF.
   `tr,li{break-inside:avoid}h1,h2,h3,h4,h5,h6,caption{break-after:avoid}thead{display:table-header-group}tfoot{display:table-footer-group}`,
-  // Примусовий розрив наприкінці документа (наприклад, Ctrl+Enter в кінці DOCX) не створює порожню сторінку.
+  // Розрив у кінці DOCX (Ctrl+Enter) не повинен створювати порожню сторінку.
   `body>:last-child{break-after:auto!important;page-break-after:auto!important}body>:empty:last-child{display:none}`,
-  // Таблиця, ширша за сторінку (позначається в pdf.js), отримує фіксовану розкладку з перенесенням у клітинках.
+  // Клас rg-fit ставить FIT_TABLES_SCRIPT.
   `table.rg-fit{table-layout:fixed}table.rg-fit th,table.rg-fit td{overflow-wrap:anywhere}`,
-  // Друк: ширина вмісту рівно 174 мм (A4 мінус поля) — та сама, що й в аркуші попереднього перегляду (для однакових переносів).
+  // Та сама ширина, що й в аркуші перегляду, щоб переноси збігалися.
   `@media print{body{width:${CONTENT_WIDTH_MM}mm}}`,
-  // Попередній перегляд на екрані: аркуш шириною A4 з такими самими полями, як у PDF (клієнт масштабує його під ширину панелі).
-  // Вертикальна смуга прокручування довгого документа (Windows) не спричиняє горизонтальну: аркуш лишається
-  // шириною A4 (переноси як у PDF), під смугою опиняється лише частина правого поля сторінки (18 мм).
+  // На екрані — аркуш A4 з полями як у PDF; клієнт масштабує його під ширину панелі.
+  // overflow-x:hidden: смуга прокручування у Windows перекриває частину правого поля замість горизонтальної.
   `@media screen{html{background:#eef1f6;overflow-x:hidden}body{width:210mm;min-height:297mm;margin:0 auto;padding:${PAGE_MARGIN_MM}mm;background:#fff;box-sizing:border-box}` +
-    // Примусові розриви сторінок позначаються пунктиром; позначка не змінює розкладку.
+    // Позначка розриву сторінки не впливає на розкладку.
     `[style*="break-before:page"],[style*="page-break-before:always"],[style*="break-after:page"],[style*="page-break-after:always"]{position:relative}` +
     `[style*="break-before:page"]::before,[style*="page-break-before:always"]::before,[style*="break-after:page"]::after,[style*="page-break-after:always"]::after{content:"Розрив сторінки";position:absolute;left:0;right:0;border-top:1px dashed #9aa5b5;color:#8a95a8;font:10px Arial,sans-serif;text-align:center;line-height:0;pointer-events:none}` +
     `[style*="break-before:page"]::before,[style*="page-break-before:always"]::before{top:-6px}[style*="break-after:page"]::after,[style*="page-break-after:always"]::after{bottom:-6px}}`,
@@ -208,7 +199,6 @@ export function normalizeParams(input) {
     throw new ValidationError('Дата початку пізніше дати кінця');
   return params;
 }
-// Екранує спецсимволи шаблону LIKE/ILIKE (%, _ і \), щоб пошук був буквальним.
 export function escapeLike(value) {
   return String(value).replace(/[\\%_]/g, '\\$&');
 }

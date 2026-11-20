@@ -1,4 +1,4 @@
-// Помилки, повідомлення яких безпечно показувати клієнту (без внутрішніх деталей сервера).
+// Повідомлення цих помилок безпечно показувати клієнту.
 export class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -6,7 +6,7 @@ export class HttpError extends Error {
     this.status = status;
   }
 }
-// field — назва поля форми, до якого належить помилка (клієнт підсвічує це поле).
+// field — поле форми, яке підсвічує клієнт.
 export class ValidationError extends HttpError {
   constructor(message, field) {
     super(400, message);

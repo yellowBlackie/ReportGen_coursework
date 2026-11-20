@@ -28,7 +28,7 @@ export function Admin({ templates, refresh, notify, onOpenDesigner }) {
         if (mounted.current) notify(e.message, true);
       });
   };
-  // Ефект явно викликає load і повертає лише функцію очищення (пояснення — у компоненті Subscriptions).
+  // load не передаємо в useEffect напряму — див. коментар у Subscriptions.
   useEffect(() => {
     mounted.current = true;
     load();

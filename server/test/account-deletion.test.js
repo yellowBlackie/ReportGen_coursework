@@ -1,6 +1,4 @@
-// Видалення облікового запису без каскадного видалення чужих даних (P2-C.1). Лише тестова БД.
-// Шаблони, якими користуються інші, архівуються з owner_id = NULL, чужі підписки призупиняються, історія інших
-// зберігається; приватні чернетки та власна історія видаленого користувача видаляються.
+// Видалення облікового запису не зачіпає чужих даних. Лише тестова БД.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -123,7 +121,7 @@ describe('Видалення облікового запису', { skip: h.skip 
   });
 
   test('приватні чернетки видаляються; чернетка з історією або підписками інших — архівується', async () => {
-    // Чернетка, з якої колись генерував звіт інший користувач (шаблон тоді був опублікований), і чернетка з призупиненою чужою підпискою.
+    // Обидві чернетки використовувалися іншими: через старий звіт і через призупинену підписку.
     const used = (
       await h.api('POST', '/api/templates', {
         user: owner,
@@ -210,7 +208,7 @@ describe('Видалення облікового запису', { skip: h.skip 
     assert.equal(r.status, 200);
     assert.equal(r.json.archived_templates, 1);
     assert.equal((await tpl(at.id)).owner_id, null);
-    // Останній активний адміністратор: усі кроки (архів, видалення історії, чернеток) мають відкотитися.
+    // Останній активний адміністратор: усі кроки мають відкотитися.
     const aDraft = (
       await h.api('POST', '/api/templates', {
         user: admin,
@@ -357,7 +355,7 @@ describe('Видалення облікового запису', { skip: h.skip 
         )
       ).rows;
     assert.deepEqual(await fk(), [{ confdeltype: 'n', attnotnull: false }]);
-    // Стан до міграції (лише тестова БД): NOT NULL і ON DELETE CASCADE.
+    // Стан до міграції: NOT NULL і ON DELETE CASCADE.
     await h.query('ALTER TABLE templates DROP CONSTRAINT templates_owner_id_fkey');
     await h.query('ALTER TABLE templates ALTER COLUMN owner_id SET NOT NULL');
     await h.query(
@@ -382,7 +380,6 @@ describe('Видалення облікового запису', { skip: h.skip 
     assert.equal((await del(owner)).status, 200);
   });
 
-  // ---- P2-C.2: журнали розсилок ----
   const smtpReject = {
     sendMail: async m => {
       throw new Error(
@@ -469,7 +466,7 @@ describe('Видалення облікового запису', { skip: h.skip 
     try {
       await c.query('BEGIN');
       await deleteAccountData(c, owner.id);
-      // Так планувальник записує результат розсилки: INSERT із посиланням на (уже видалену в транзакції) підписку.
+      // Так планувальник записує результат: INSERT із посиланням на вже видалену підписку.
       pending = h
         .query("INSERT INTO mail_logs(subscription_id,status,details) VALUES($1,'error','550 <'||$2||'>')", [
           ownSub.id,

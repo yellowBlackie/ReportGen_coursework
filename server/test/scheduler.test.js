@@ -1,6 +1,5 @@
-// Планувальник розсилки (node-cron 4) і SMTP-код (Nodemailer 10) без реального надсилання листів:
-// використовується mock-транспорт Nodemailer і локальний фіктивний SMTP-сервер на 127.0.0.1.
-// Працює тільки з окремою тестовою БД.
+// Планувальник і SMTP без реального надсилання: mock-транспорт і фіктивний SMTP-сервер на 127.0.0.1.
+// Лише тестова БД.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
@@ -131,7 +130,7 @@ describe('Планувальник розсилки та SMTP', { skip: h.skip }
   });
 
   test('щотижнева розсилка відправляється лише в понеділок; інший час — без відправки', async () => {
-    // P2-D: час у тесті рухається лише вперед (планувальник зберігає next_run_at і не повертається в минуле).
+    // Час у тесті рухається лише вперед: планувальник не повертається в минуле.
     await subscribe({ frequency: 'weekly' });
     const transport = mockTransport();
     await runScheduledMail({ transport, renderPdf: fakePdf(), now: TUESDAY });

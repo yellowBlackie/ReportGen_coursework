@@ -1,5 +1,4 @@
-// Тести з РЕАЛЬНИМ запуском Chrome (шлях з PUPPETEER_EXECUTABLE_PATH). БД не використовується.
-// Якщо Chrome недоступний, тести пропускаються з поясненням.
+// Тести з реальним Chrome (PUPPETEER_EXECUTABLE_PATH), без БД. Без Chrome пропускаються.
 import 'dotenv/config';
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,6 +1,5 @@
-// Вхід у систему: однакова зовнішня відповідь для неіснуючого email і неправильного пароля, однаковий обсяг
-// роботи BCrypt (захист від визначення зареєстрованих адрес за часом відповіді), блокування, сесії, ліміт спроб.
-// Лише тестова БД. Доказ виправлення — кількість перевірок BCrypt, а не пороги часу.
+// Для неіснуючого email і неправильного пароля відповідь і обсяг роботи BCrypt однакові.
+// Перевіряємо кількість викликів bcrypt.compare, а не час відповіді. Лише тестова БД.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import bcrypt from 'bcryptjs';
@@ -8,7 +7,7 @@ import { createHarness, PASSWORD } from './support/harness.js';
 
 const h = await createHarness();
 
-// Лічильник викликів bcrypt.compare: app.js використовує той самий екземпляр модуля bcryptjs.
+// app.js використовує той самий екземпляр bcryptjs.
 const compareCalls = [];
 const originalCompare = bcrypt.compare;
 const login = (email, password) => h.api('POST', '/api/auth/login', { body: { email, password } });
@@ -100,7 +99,7 @@ describe('Вхід у систему', { skip: h.skip }, () => {
   });
 
   test('наявний користувач зі старим 8-символьним паролем входить як і раніше', async () => {
-    const legacy = 'abcd1234'; // відповідав попереднім вимогам (від 8 символів), без спецсимволу
+    const legacy = 'abcd1234'; // без спецсимволу
     await h.query('INSERT INTO users(email,password_hash) VALUES($1,$2)', [
       'legacy@t.test',
       await bcrypt.hash(legacy, 4),
@@ -118,7 +117,7 @@ describe('Вхід у систему', { skip: h.skip }, () => {
     assert.equal((await h.api('GET', '/api/me', { headers: { cookie: second } })).status, 200);
   });
 
-  // Останнім: ліміт /api/auth спільний для всіх запитів цього процесу з одного IP.
+  // Останнім: ліміт /api/auth спільний для всіх запитів процесу з одного IP.
   test('ліміт спроб входу: після 50 запитів за 15 хв — 429 і для неіснуючих, і для наявних адрес', async () => {
     let last;
     for (let i = 0; i < 60 && last?.status !== 429; i++) last = await login('nobody@t.test', 'x');

@@ -1,7 +1,5 @@
-// Браузер (P2-E): конструктор шаблонів і попередній перегляд незбережених змін. Production-збірка клієнта
-// в тимчасовому каталозі ОС, справжній Chrome, ТЕСТОВА БД. Перевіряє: перегляд без збереження, debounce,
-// захист від застарілих відповідей, колонки таблиці, валідацію по блоках, стабільні ключі блоків,
-// захист від втрати змін, редактор HTML імпортованого шаблону, кілька розмірів екрана, відповідність PDF.
+// Конструктор шаблонів і перегляд незбережених змін у браузері.
+// Production-збірка клієнта в тимчасовому каталозі ОС, реальний Chrome, тестова БД.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
@@ -173,7 +171,7 @@ describe('Браузер: конструктор і перегляд незбе�
     const el = selector && (await page.$(selector));
     await (el || page).screenshot({ path: path.join(SHOTS, name + '.png') });
   };
-  // Очікування тексту повідомлення про помилку перегляду (текст лежить безпосередньо в .draft-error).
+  // Текст помилки лежить безпосередньо в .draft-error.
   const waitError = (page, text) =>
     page.waitForFunction(
       t => (document.querySelector('.builder-preview .draft-error')?.textContent || '').includes(t),
@@ -262,7 +260,7 @@ describe('Браузер: конструктор і перегляд незбе�
     const doc = await srcdoc(p);
     assert.ok(doc.includes('ШВИДКО') && !doc.includes('ПОВІЛЬНО'), 'показано новіший результат');
     assert.match(await p.$eval('.draft-status', e => e.textContent), /Актуально/);
-    // P2-E.1: зміну скасовано (повернено показану версію) до приходу відповіді — пізня відповідь не застосовується.
+    // Зміну скасовано до приходу відповіді — пізня відповідь не застосовується.
     const shownBefore = await srcdoc(p);
     await setValue(p, '.document-canvas .builder-block:nth-child(2) textarea', 'ПОВІЛЬНО-2');
     await sleep(900);
@@ -332,7 +330,7 @@ describe('Браузер: конструктор і перегляд незбе�
       await p.$eval('.builder-preview .draft-sheet', e => e.classList.contains('draft-sheet-stale')),
       true,
     );
-    // 429: повідомлення про автоматичне оновлення, потім перегляд оновлюється сам (без змін з боку користувача).
+    // 429: повідомлення, потім перегляд оновлюється сам.
     await setValue(p, area, 'ЛІМІТ текст');
     await waitError(p, 'оновиться автоматично');
     await waitPreview(p, 'ЛІМІТ текст');
@@ -363,7 +361,7 @@ describe('Браузер: конструктор і перегляд незбе�
     await go(p, 'Конструктор');
     await waitPreview(p, 'Мій новий звіт');
     await setValue(p, '.builder-sidebar input', 'Звіт P2-E');
-    // Таблиця: додавання колонки (раніше новий рядок колонки ввести було неможливо).
+    // Таблиця: додавання колонки.
     const tableBlock = '.document-canvas .builder-block:nth-child(4)';
     await p.evaluate(
       s =>
@@ -500,7 +498,7 @@ describe('Браузер: конструктор і перегляд незбе�
         .click(),
     );
     await waitPreview(p, 'Для ‹manager_name›', '.modal');
-    // P2-E.1: у редакторі HTML запит надсилається лише через 1,5 с після останньої правки.
+    // У редакторі HTML запит надсилається лише через 1,5 с після останньої правки.
     const sentBefore = p.drafts.length;
     await setValue(p, '.modal .html-editor', '<h2>Проміжна правка</h2>');
     await sleep(1100);

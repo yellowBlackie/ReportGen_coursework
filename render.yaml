@@ -1,14 +1,12 @@
-# Render Blueprint: API ReportGen (Docker, безкоштовний план, Франкфурт).
-# Секрети не зберігаються в репозиторії: sync:false — Render попросить ввести значення під час створення;
-# JWT_SECRET генерується Render. Автоматичне розгортання вимкнено — лише вручну.
+# Render Blueprint для API ReportGen.
+# sync:false — секрети вводяться в Render під час створення сервісу; автоматичне розгортання вимкнено.
 services:
   - type: web
     name: reportgen-api
     runtime: docker
     plan: free
     region: frankfurt
-    # Шляхи — від кореня репозиторію. rootDir свідомо не задано: документація Render по-різному описує,
-    # від чого тоді рахуються dockerfilePath і dockerContext (blueprint-spec — від кореня, monorepo — від rootDir).
+    # Шляхи від кореня репозиторію; rootDir не задано, бо документація Render неоднозначно описує його вплив.
     dockerfilePath: ./server/Dockerfile
     dockerContext: ./server
     healthCheckPath: /api/health
@@ -16,10 +14,10 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      # Vercel rewrite → проксі Render → застосунок: довіряємо двом проксі в X-Forwarded-For.
+      # Vercel rewrite і проксі Render — два проксі в X-Forwarded-For.
       - key: TRUST_PROXY
         value: "2"
-      # Chromium у контейнері без user namespaces; JS у PDF вимкнено, мережа заблокована, HTML очищено.
+      # У контейнері немає user namespaces; ризик знижують вимкнений JS, заблокована мережа й очищений HTML.
       - key: CHROME_NO_SANDBOX
         value: "1"
       # 0,1 CPU / 512 МБ: один PDF одночасно, більші тайм-аути.
@@ -31,7 +29,7 @@ services:
         value: "90000"
       - key: PDF_QUEUE_TIMEOUT_MS
         value: "60000"
-      # Планувальник звертається до БД лише перед запусками й не рідше ніж раз на 60 хв (економія годин Neon).
+      # Рідше звертаємося до БД, щоб економити години Neon.
       - key: SCHEDULER_RECHECK_MIN
         value: "60"
       # Пряме (не pooler) підключення Neon з sslmode=require — потрібне для advisory-блокувань планувальника.

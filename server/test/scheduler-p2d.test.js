@@ -1,5 +1,5 @@
-// P2-D: планувальник із розкладом next_run_at — динамічні періоди, пропущені запуски, повтори SMTP,
-// захист від дублювання, переходи часу. Лише тестова БД і mock-транспорт: реальні листи не надсилаються.
+// Планувальник із next_run_at: динамічні періоди, пропущені запуски, повтори SMTP, переходи часу.
+// Лише тестова БД і mock-транспорт.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness } from './support/harness.js';

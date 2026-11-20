@@ -1,6 +1,5 @@
-// Розгортання за проксі (Vercel → Render): з TRUST_PROXY=2 ліміт спроб входу рахується окремо для кожного
-// відвідувача (IP з X-Forwarded-For), а не один на всіх. Без змінної (локально) заголовок не довіряється.
-// Лише тестова БД; користувачів із такими адресами немає — усі спроби входу невдалі.
+// З TRUST_PROXY=2 ліміт спроб входу рахується для кожного відвідувача окремо, без змінної
+// X-Forwarded-For ігнорується. Лише тестова БД; усі спроби входу невдалі.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness } from './support/harness.js';

@@ -1,6 +1,5 @@
-// Браузер (P2-C.1): видалення облікового запису власника шаблонів. Власник видаляє акаунт у профілі →
-// підписник бачить призупинену підписку й історію з позначкою архіву → адміністратор бачить архівний шаблон
-// без власника, переглядає й відновлює його. Production-збірка клієнта в тимчасовому каталозі ОС; ТЕСТОВА БД.
+// Видалення облікового запису власника шаблонів: що бачать підписник і адміністратор.
+// Production-збірка клієнта в тимчасовому каталозі ОС; тестова БД.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
@@ -146,7 +145,7 @@ describe('Браузер: видалення облікового запису �
   };
 
   test('власник видаляє обліковий запис; підписник і адміністратор бачать коректні наслідки', async () => {
-    // ---- Власник ----
+    // Власник.
     const { page: o, ctx: octx } = await session('ad-owner@t.test');
     await go(o, 'Мій профіль');
     const warning = await o.$eval('.danger-zone p', e => e.textContent);
@@ -171,14 +170,14 @@ describe('Браузер: видалення облікового запису �
     await o.waitForSelector('input[type=email]');
     assert.deepEqual(o.errors, []);
     await octx.close();
-    // ---- Підписник ----
+    // Підписник.
     const { page: r, ctx: rctx } = await session('ad-reader@t.test');
     assert.ok(
       !(await r.$eval('#root', e => e.innerText)).includes('Спільний звіт'),
       'архівного шаблону немає в каталозі',
     );
     await go(r, 'Розсилка');
-    // P2-D: картка підписки — призупинена, з позначкою архіву; відновлення недоступне.
+    // Картка підписки — призупинена, з позначкою архіву; відновлення недоступне.
     const card = await (await r.waitForSelector('.sub-card')).evaluate(e => e.innerText);
     assert.match(card, /Спільний звіт/);
     assert.match(card, /Призупинено/);
@@ -191,7 +190,7 @@ describe('Браузер: видалення облікового запису �
     assert.match(await r.$eval('.simple-row', e => e.innerText), /Спільний звіт\s*шаблон в архіві/);
     assert.deepEqual(r.errors, []);
     await rctx.close();
-    // ---- Адміністратор ----
+    // Адміністратор.
     const { page: a, ctx: actx } = await session('ad-admin@t.test');
     await go(a, 'Адміністрування');
     await a.waitForSelector('.manager-filters');

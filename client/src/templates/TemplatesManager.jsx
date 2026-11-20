@@ -5,14 +5,13 @@ import { Button, Modal } from '../components/common.jsx';
 import { DraftPreviewPane, UnsavedConfirm, useBeforeUnload } from '../components/draftPreview.jsx';
 import { TagSettings } from './TagSettings.jsx';
 
-// ---- Керування шаблонами ----
 export const SOURCE_LABELS = { builder: 'Конструктор', html: 'HTML', docx: 'DOCX' };
 
 export const statusOf = t => (t.deleted_at ? 'archived' : t.is_published ? 'published' : 'draft');
 
 export const STATUS_LABELS = { published: 'Опубліковано', draft: 'Чернетка', archived: 'В архіві' };
 
-// Підтвердження архівування з реальними наслідками (кількість підписок, користувачів, записів історії).
+// Показує реальні наслідки архівування: підписки, користувачів, записи історії.
 export function ArchiveConfirm({ template, notify, onClose, onDone }) {
   const [usage, setUsage] = useState(null),
     [busy, setBusy] = useState(false);
@@ -95,7 +94,7 @@ export function ArchiveConfirm({ template, notify, onClose, onDone }) {
   );
 }
 
-// Перегляд: відомості про шаблон і його вміст (у ізольованому iframe без скриптів).
+// Вміст показується в ізольованому iframe без скриптів.
 export function TemplateView({ template, notify, onClose }) {
   const [full, setFull] = useState(null),
     [usage, setUsage] = useState(null);
@@ -172,7 +171,7 @@ export function TemplateView({ template, notify, onClose }) {
   );
 }
 
-// Редагування: назва й опис — для всіх типів; вміст — у конструкторі (конструктор) або HTML / заміна файлу (HTML, DOCX).
+// Вміст редагується в конструкторі або як HTML / заміною файлу — залежно від типу шаблону.
 export function TemplateEdit({ template, notify, onClose, onSaved, onOpenDesigner }) {
   const [full, setFull] = useState(null),
     [name, setName] = useState(template.name),
@@ -182,7 +181,7 @@ export function TemplateEdit({ template, notify, onClose, onSaved, onOpenDesigne
     [busy, setBusy] = useState(''),
     [showPreview, setShowPreview] = useState(false),
     [confirmClose, setConfirmClose] = useState(false);
-  // Незбережені зміни назви, опису чи HTML: закриття вікна потребує підтвердження.
+  // Незбережені зміни: закриття вікна потребує підтвердження.
   const dirty =
     Boolean(full) &&
     (html !== full.content_html || name !== full.name || description !== (full.description || ''));
@@ -391,7 +390,7 @@ export function TemplatesManager({ notify, refresh, onOpenDesigner, templates })
       mounted.current = false;
     };
   }, []);
-  // Список оновлюється й після змін в інших частинах панелі (імпорт шаблону, конструктор) — вони змінюють templates.
+  // templates змінюються й в інших частинах панелі (імпорт, конструктор), тому список оновлюється.
   useEffect(() => {
     load();
   }, [templates]);

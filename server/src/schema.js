@@ -1,5 +1,4 @@
-// Створення схеми БД і застосування міграцій. Усі скрипти ідемпотентні (IF NOT EXISTS),
-// тому їх можна виконувати повторно. Міграції застосовуються в порядку назв файлів.
+// Скрипти ідемпотентні, тому їх можна виконувати повторно. Міграції йдуть у порядку назв файлів.
 import { readFile, readdir } from 'node:fs/promises';
 
 const SQL_DIR = new URL('../sql/', import.meta.url);
@@ -9,7 +8,7 @@ export async function migrationFiles() {
     .sort();
   return names.map(n => new URL('migrations/' + n, SQL_DIR));
 }
-// db — pg.Pool або pg.Client. Повертає перелік застосованих файлів.
+// db — pg.Pool або pg.Client.
 export async function applySchema(db) {
   const applied = ['schema.sql'];
   await db.query(await readFile(new URL('schema.sql', SQL_DIR), 'utf8'));

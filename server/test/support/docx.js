@@ -1,6 +1,4 @@
-// Генератор тестових DOCX з різними типами форматування (WordprocessingML вручну, архів через jszip).
-// Підтримує: стилі заголовків, вирівнювання, відступи, міжрядковий інтервал, жирний/курсив/підкреслення,
-// розмір і колір шрифту, марковані й нумеровані списки, таблиці з об'єднаними клітинками, зображення PNG.
+// Генератор тестових DOCX: WordprocessingML вручну, архів через jszip.
 import JSZip from 'jszip';
 
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -99,7 +97,7 @@ export async function buildDocx(body) {
   return zip.generateAsync({ type: 'nodebuffer' });
 }
 
-// Мінімальний коректний PNG заданого кольору (для тестів зображень), без сторонніх бібліотек.
+// Мінімальний коректний PNG заданого кольору без сторонніх бібліотек.
 import { deflateSync, crc32 } from 'node:zlib';
 export function solidPng(width, height, [r, g, b] = [220, 40, 40]) {
   const chunk = (type, data) => {

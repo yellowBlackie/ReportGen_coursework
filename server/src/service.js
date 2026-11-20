@@ -3,11 +3,11 @@ import { normalizeParams, renderTemplate, documentHtml, escapeLike, formatUaDate
 import { resolveParameters, templateFields } from './parameters.js';
 import { activeTemplateFilter } from './archive.js';
 
-// Максимальна кількість рядків, що виводяться в таблиці звіту. Підсумки рахуються за всіма записами.
+// Підсумки рахуються за всіма записами, а не лише за виведеними.
 export const REPORT_ROW_LIMIT = 500;
 
-// Архівні шаблони недоступні нікому, крім адміністратора з явним includeArchived (перегляд і відновлення).
-// LEFT JOIN: шаблон без власника (owner_id = NULL після видалення облікового запису) доступний лише адміністратору.
+// Архівний шаблон доступний лише адміністратору з includeArchived.
+// Шаблон без власника (після видалення облікового запису) теж бачить лише адміністратор.
 export async function getTemplate(id, user, { includeArchived = false } = {}) {
   const archived = includeArchived && user.role === 'admin' ? '' : await activeTemplateFilter('t');
   const result = await query(
@@ -37,9 +37,8 @@ export async function reportContext(user, rawParams) {
     conditions.push(`customer ILIKE $${values.length}`);
   }
   values.push(REPORT_ROW_LIMIT);
-  // Віконні агрегати обчислюються ДО LIMIT, тому total_count і total_sum охоплюють усі записи,
-  // що відповідають фільтрам, і беруться з того самого знімка даних, що й рядки.
-  // Суми рахуються в PostgreSQL (numeric), без похибок чисел з плаваючою комою.
+  // Віконні агрегати рахуються до LIMIT, тому підсумки охоплюють усі відфільтровані записи
+  // з того самого знімка. Суми в numeric, без похибок float.
   const sql = `SELECT document_no,customer,department,to_char(sold_at,'DD.MM.YYYY') AS sold_at, amount::text AS amount,
   count(*) OVER () AS total_count, round(sum(amount) OVER (),2)::text AS total_sum
   FROM sales ${conditions.length ? 'WHERE ' + conditions.join(' AND ') : ''}
@@ -68,19 +67,16 @@ export function truncationNotice(data) {
     ? `Увага: у таблиці показано перші ${data.row_count} з ${data.total_count} записів. Підсумкова сума розрахована за всіма ${data.total_count} записами, що відповідають фільтрам.`
     : '';
 }
-// preview:true — HTML для попереднього перегляду (той самий документ + скрипт вирівнювання широких таблиць).
-// Параметри перевіряються за налаштуваннями тегів шаблону (parameters.js) — однаково для перегляду, PDF і розсилки.
-// parameters у результаті — нормалізовані значення для історії звітів і підписок.
-// placeholders:true — лише для перегляду в конструкторі й редакторі: поля форми без значення
-// показуються маркером «‹Підпис›». Маркер — звичайний текст (екранується як будь-яке значення);
-// на вибірку даних він не впливає. Звичайна генерація звітів цю опцію не використовує.
+// placeholders — лише для перегляду в редакторі: порожні поля показуються маркером «‹Підпис›»,
+// який екранується як звичайне значення і не впливає на вибірку.
+// parameters у результаті — нормалізовані значення для історії й підписок.
 export const placeholderFor = label => `‹${label}›`;
 export async function buildReport(template, user, params, { preview = false, placeholders = false } = {}) {
   const { filters, values, stored } = await resolveParameters(template, params, {
     requireValues: !placeholders,
   });
   const context = await reportContext(user, filters);
-  // Значення користувацьких тегів додаються до даних; системні значення мають пріоритет.
+  // Системні значення мають пріоритет над користувацькими.
   const data = { ...values, ...context };
   if (placeholders)
     for (const f of templateFields(template).fields) {

@@ -1,5 +1,4 @@
-// Ліміти частоти й одночасності генерації звітів через API (знижені значення лише для цього процесу).
-// Працює тільки з окремою тестовою БД.
+// Ліміти частоти й одночасності генерації (знижені лише для цього процесу). Лише тестова БД.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness, chromeAvailable } from './support/harness.js';

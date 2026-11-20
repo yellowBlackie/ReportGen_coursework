@@ -1,5 +1,4 @@
-// Спільна інфраструктура інтеграційних тестів: окрема тестова БД, сервер API на випадковому порту,
-// створення користувачів і HTTP-запити. Робоча БД не використовується (див. testDb.js).
+// Інфраструктура інтеграційних тестів: тестова БД, API на випадковому порту, користувачі й запити.
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import jwt from 'jsonwebtoken';
@@ -10,7 +9,7 @@ export const PASSWORD = 'Correct-horse-42';
 const INTERNAL_DETAILS =
   /SyntaxError|uuid|position|stack|node_modules|TypeError|Cannot read|syntax|Error:|\bat\s\S+\s\(/i;
 
-// env застосовується ДО імпорту app.js, бо ліміти зчитуються під час завантаження модулів.
+// env застосовується до імпорту app.js, бо ліміти зчитуються під час завантаження модулів.
 export async function createHarness(env = {}) {
   process.env.JWT_SECRET = 'reportgen-integration-tests-only-secret-0123456789';
   Object.assign(process.env, env);

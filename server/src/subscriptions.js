@@ -1,5 +1,4 @@
-// Підписки на розсилку: перевірка розкладу, параметрів і звітного періоду.
-// Розширений розклад потребує міграції 005; без неї діє спрощений розклад (щодня або щопонеділка).
+// Розширений розклад потребує міграції 005; без неї — щодня або щопонеділка.
 import { query } from './db.js';
 import { ValidationError, HttpError } from './errors.js';
 import { REPORT_PERIODS, reportPeriod, initialRun } from './schedule.js';
@@ -20,11 +19,11 @@ export function resetScheduleCache() {
 const MIGRATION_MESSAGE =
   'Розширений розклад розсилки недоступний: застосуйте міграцію БД (npm run db:migrate)';
 
-// Ліміт підписок на одного користувача (разом із призупиненими).
+// Ліміт на користувача, разом із призупиненими.
 export const MAX_SUBSCRIPTIONS = 20;
 export const FREQUENCIES = ['daily', 'weekly', 'monthly'];
 const isInt = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
-// Розклад із тіла запиту поверх поточного (для редагування). Повертає повний перевірений розклад.
+// Розклад із тіла запиту накладається на поточний (для редагування).
 export function parseSchedule(body, current = {}, { supported = true } = {}) {
   const pick = k => (body[k] !== undefined ? body[k] : current[k]);
   const frequency = pick('frequency') ?? 'weekly';
@@ -55,8 +54,8 @@ export function parseSchedule(body, current = {}, { supported = true } = {}) {
   return { frequency, send_at: send_at.trim(), day_of_week, day_of_month, report_period };
 }
 
-// Динамічний період можливий лише тоді, коли в шаблоні є обидва фільтри дат і вони не приховані:
-// інакше звіт сформувався б без обмеження за датами. Повертає текст проблеми або null.
+// Без обох видимих фільтрів дат звіт сформувався б без обмеження за датами.
+// Повертає текст проблеми або null.
 export function periodProblem(template) {
   const fields = templateFields(template).fields;
   const usable = key =>
@@ -65,8 +64,7 @@ export function periodProblem(template) {
   return 'у шаблоні недоступні фільтри «Дата початку» і «Дата кінця», тому автоматичний звітний період неможливий — оберіть «Фіксовані параметри»';
 }
 
-// Параметри підписки: для динамічного періоду дати не зберігаються (обчислюються під час кожного запуску),
-// але перевірка виконується з датами найближчого запуску, щоб обов'язкові поля та типи були коректні.
+// Дати динамічного періоду не зберігаються, але параметри перевіряємо з датами найближчого запуску.
 export async function resolveSubscriptionParameters(template, raw, schedule, now = new Date()) {
   const input = raw === undefined || raw === null ? {} : raw;
   if (typeof input !== 'object' || Array.isArray(input))
@@ -82,8 +80,7 @@ export async function resolveSubscriptionParameters(template, raw, schedule, now
   return stored;
 }
 
-// Повні параметри для запуску slot: збережені + обчислений звітний період. Перевіряє, що шаблон досі
-// сумісний із налаштуваннями підписки; інакше — ValidationError (помилка конфігурації, без SMTP-повторів).
+// Несумісність із шаблоном — ValidationError: це помилка конфігурації, SMTP-повтори не потрібні.
 export async function runParameters(template, subscription, slot) {
   const dynamic = subscription.report_period && subscription.report_period !== 'fixed';
   if (!dynamic) {
@@ -95,14 +92,13 @@ export async function runParameters(template, subscription, slot) {
   const period = reportPeriod(subscription.report_period, slot);
   const params = { ...subscription.parameters, ...period };
   const { filters } = await resolveParameters(template, params);
-  // Остання гарантія: звіт не формується без фільтра дат обчисленого періоду.
+  // Без фільтра дат обчисленого періоду звіт не формується.
   if (filters.date_from !== period.date_from || filters.date_to !== period.date_to)
     throw new ValidationError('Фільтр дат звітного періоду не застосовано');
   return { params, period };
 }
 
-// Чому підписка потребує уваги користувача (null — усе гаразд). Перевіряється поточний стан шаблону,
-// а не лише останній запис журналу: після виправлення налаштувань попередження зникає одразу.
+// Перевіряємо поточний стан шаблону, тож після виправлення налаштувань попередження зникає одразу.
 export async function attentionFor(row, template) {
   if (row.template_archived) return 'Шаблон перенесено в архів — розсилка неможлива';
   if (!row.template_published)

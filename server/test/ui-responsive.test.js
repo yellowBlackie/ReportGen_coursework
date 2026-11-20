@@ -1,6 +1,5 @@
-// Браузер: адаптивність усіх розділів на вузьких екранах (320–390 px) і низькому вікні. Для кожного розділу й
-// модального вікна перевіряється відсутність горизонтального переповнення сторінки; у разі помилки тест називає
-// елементи, що виходять за межі екрана. Production-збірка клієнта; ТЕСТОВА БД.
+// Жоден розділ і модальне вікно не мають горизонтального переповнення на екранах 320–390 px
+// і в низькому вікні. Production-збірка клієнта; тестова БД.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
@@ -222,7 +221,7 @@ describe('Браузер: адаптивність розділів (320–390 p
       await check('генерація-перегляд');
       await clickText(p, 'button', 'Налаштувати автоматичну розсилку');
       await p.waitForSelector('.modal .sub-form');
-      // Вікно розсилки — звичайний клас замість :has() (сумісність із Chrome 100+ і Firefox 95+ за ТЗ 4.5).
+      // Клас замість :has() — для сумісності з Chrome 100+ і Firefox 95+.
       assert.equal(
         await p.$eval('.modal .sub-form', f => {
           const m = f.closest('.modal');

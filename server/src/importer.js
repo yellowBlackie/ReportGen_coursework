@@ -1,9 +1,8 @@
-// Імпорт шаблонів: очищення HTML і перетворення DOCX → HTML зі збереженням форматування,
-// яке можна безпечно перенести у звіт. Зовнішні ресурси заборонені (лише вбудовані data:-зображення).
+// Зовнішні ресурси заборонені, зображення — лише вбудовані data:.
 import mammoth from 'mammoth';
 import sanitizeHtml from 'sanitize-html';
 
-// --- Дозволені CSS-властивості (лише значення за суворими шаблонами: без url(), expression() тощо) ---
+// Значення CSS перевіряються суворими шаблонами, щоб не пропустити url(), expression() тощо.
 const LEN = '-?\\d+(?:\\.\\d+)?(?:px|pt|em|rem|%|mm|cm|in|ex|ch)?';
 const COLOR =
   '#[0-9a-f]{3,8}|rgba?\\(\\s*\\d{1,3}%?\\s*,\\s*\\d{1,3}%?\\s*,\\s*\\d{1,3}%?\\s*(?:,\\s*(?:0|1|0?\\.\\d+))?\\s*\\)|[a-z]{3,20}';
@@ -64,7 +63,7 @@ const allowedStyles = {
   'break-after': [BREAK],
   'break-inside': [/^(?:auto|avoid|avoid-page)$/],
 };
-// Вбудовані растрові зображення. SVG і зовнішні адреси не допускаються.
+// SVG і зовнішні адреси не допускаються.
 const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i;
 
 const SANITIZE_OPTIONS = {
@@ -124,10 +123,8 @@ const SANITIZE_OPTIONS = {
   allowedSchemesByTag: { img: ['data'] },
   allowProtocolRelative: false,
   allowedStyles: { '*': allowedStyles },
-  // Зображення без коректного вбудованого src видаляються повністю.
   exclusiveFilter: frame => frame.tag === 'img' && !DATA_IMAGE.test(frame.attribs.src || ''),
   transformTags: {
-    // Числові атрибути розмірів — лише цілі числа в розумних межах.
     img: (tag, attribs) => {
       const a = { ...attribs };
       for (const k of ['width', 'height']) if (a[k] !== undefined && !/^\d{1,4}$/.test(a[k])) delete a[k];
@@ -141,10 +138,8 @@ export function sanitizeTemplateHtml(html) {
   return sanitizeHtml(String(html || ''), SANITIZE_OPTIONS);
 }
 
-// --- DOCX → HTML (mammoth) ---
-// Mammoth зберігає структуру (заголовки, списки, таблиці, жирний/курсив, зображення), але не виводить
-// вирівнювання і відступи абзаців. Ці властивості є в моделі документа, тому вони передаються через
-// службову мітку на початку абзацу й одразу перетворюються на inline-стиль.
+// Mammoth не виводить вирівнювання й відступи абзаців, тому передаємо їх службовою міткою
+// на початку абзацу й одразу перетворюємо на inline-стиль.
 const MARK_START = 'rg:',
   MARK_END = '';
 const ALIGN = { center: 'center', right: 'right', end: 'right', both: 'justify', distribute: 'justify' };
@@ -169,7 +164,7 @@ function hasContent(paragraph) {
   })(paragraph);
   return found;
 }
-// Службові символи міток прибираються з тексту документа, щоб текст DOCX не міг імітувати мітку.
+// Щоб текст документа не міг імітувати мітку.
 function stripMarkerChars(el) {
   if (el.type === 'text') return /[]/.test(el.value) ? { ...el, value: el.value.replace(/[]/g, '') } : el;
   return el.children ? { ...el, children: el.children.map(stripMarkerChars) } : el;
@@ -179,7 +174,7 @@ function markParagraph(source) {
   const styles = [];
   const align = ALIGN[paragraph.alignment];
   if (align) styles.push(`text-align:${align}`);
-  // Відступи елементів списків задає нумерація Word — їх не переносимо, щоб не подвоїти відступ списку.
+  // Відступи списків задає нумерація Word — не дублюємо їх.
   if (!paragraph.numbering) {
     const ind = paragraph.indent || {};
     const left = twipsToPt(ind.start);
@@ -211,17 +206,15 @@ function markParagraph(source) {
 const STYLE_VALUE =
   /^(?:text-align:(?:center|right|justify)|margin-left:\d+(?:\.\d+)?pt|text-indent:-?\d+(?:\.\d+)?pt)$/;
 function applyMarkers(html) {
-  // Мітка стоїть одразу після відкривального тегу блоку (p, h1–h6, li) — переносимо її в атрибут style.
   const withStyles = html.replace(/<(p|h[1-6]|li)>rg:([^<]*)/g, (_, tag, decl) => {
     const safe = decl.split(';').filter(d => STYLE_VALUE.test(d));
     return safe.length ? `<${tag} style="${safe.join(';')}">` : `<${tag}>`;
   });
-  // Будь-які інші (неочікувані) службові символи прибираються.
+  // Залишки міток не на початку блоку.
   return withStyles.replace(/rg:[^]*/g, '').replace(/[]/g, '');
 }
-// Розрив сторінки Word (Ctrl+Enter) → блок із break-before:page перед наступним вмістом.
-// Підтримується розрив у звичайному абзаці; у заголовках, списках і таблицях розрив ігнорується,
-// щоб не порушити структуру документа.
+// Розрив сторінки Word переносимо лише зі звичайних абзаців: у заголовках, списках і таблицях
+// він порушив би структуру.
 const PAGE_BREAK = '<br class="rg-page-break" />';
 function applyPageBreaks(html) {
   let out = '',

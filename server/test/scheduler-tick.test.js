@@ -1,6 +1,5 @@
-// Планувальник для безкоштовного Neon: щохвилинний тик звертається до БД лише перед найближчим запуском
-// (зокрема повтором після збою SMTP) або раз на SCHEDULER_RECHECK_MIN (типово 60 хв); зміни підписок через API
-// будять планувальник. Лише тестова БД і mock-транспорт.
+// Тик звертається до БД лише перед найближчим запуском або раз на SCHEDULER_RECHECK_MIN;
+// зміни через API будять планувальник. Лише тестова БД і mock-транспорт.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness } from './support/harness.js';

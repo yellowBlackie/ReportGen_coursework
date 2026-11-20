@@ -20,8 +20,7 @@ export const starterBlocks = [
   { type: 'variable', content: 'grand_total', label: 'Сума, грн' },
 ];
 
-// ---- Конструктор шаблонів і попередній перегляд незбережених змін ----
-// Блоки мають стабільні клієнтські ідентифікатори (_id) для React key; на сервер вони не передаються.
+// _id потрібен лише для React key і на сервер не передається.
 export let localSeq = 0;
 
 export const localId = () => 'l' + ++localSeq;
@@ -91,7 +90,7 @@ export const moveItem = (list, i, d) => {
   return next;
 };
 
-// Ті самі правила, що й validateBlocks на сервері (сервер перевіряє повторно); ключі — як field у відповіді сервера.
+// Ті самі правила, що й validateBlocks на сервері; ключі збігаються з field у відповіді сервера.
 export function validateDraft(name, blocks) {
   const e = {};
   if (!name.trim()) e.name = 'Введіть назву шаблону';
@@ -314,7 +313,7 @@ export function Designer({ user, templates, refresh, notify, onDone, initialId =
   if (!baseline.current) baseline.current = current.current;
   const dirty = current.current !== baseline.current;
   useBeforeUnload(dirty);
-  // Перехід на іншу сторінку застосунку з незбереженими змінами потребує підтвердження (див. App).
+  // Перехід з незбереженими змінами потребує підтвердження (див. App).
   useEffect(() => {
     setLeaveGuard?.(() => current.current !== baseline.current);
     return () => setLeaveGuard?.(null);
@@ -427,7 +426,7 @@ export function Designer({ user, templates, refresh, notify, onDone, initialId =
     });
     setRemoved(null);
   }
-  // Перегляд — лише для коректної за клієнтськими правилами чернетки (інакше показується помилка блоку).
+  // Некоректну чернетку не надсилаємо — показується помилка блоку.
   const draftErrors = validateDraft(name || ' ', blocks);
   const payload = Object.keys(draftErrors).length
     ? null

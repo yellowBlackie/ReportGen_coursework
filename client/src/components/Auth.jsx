@@ -9,7 +9,7 @@ export function Auth({ onAuth, notify }) {
     [email, setEmail] = useState(''),
     [password, setPassword] = useState(''),
     [busy, setBusy] = useState(false);
-  // Для нового пароля — те саме правило, що й на сервері (довжина в байтах UTF-8, див. passwordRules.js).
+  // Те саме правило, що й на сервері (див. passwordRules.js).
   const tooLong = register && utf8Length(password) > PASSWORD_MAX_BYTES;
   async function submit(e) {
     e.preventDefault();

@@ -1,6 +1,4 @@
-// Підготовка ОКРЕМОЇ тестової бази даних для інтеграційних тестів.
-// Робоча база ніколи не використовується: назва тестової БД повинна закінчуватися на "_test"
-// і відрізнятися від назви робочої БД із DATABASE_URL.
+// Назва тестової БД має закінчуватися на _test і відрізнятися від робочої, тож робоча база не зачіпається.
 import 'dotenv/config';
 import { applySchema } from '../../src/schema.js';
 import pg from 'pg';
@@ -24,8 +22,7 @@ export function assertSafeTestDatabase(testUrl, workingUrl) {
   return name;
 }
 
-// Створює тестову БД (якщо її немає), застосовує schema.sql і перемикає process.env.DATABASE_URL
-// на тестову БД. Викликати ДО імпорту src/db.js.
+// Викликати до імпорту src/db.js: функція перемикає process.env.DATABASE_URL на тестову БД.
 export async function prepareTestDatabase() {
   const workingUrl = process.env.DATABASE_URL;
   const testUrl = resolveTestDatabaseUrl();

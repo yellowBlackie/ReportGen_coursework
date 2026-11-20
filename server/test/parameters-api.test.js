@@ -1,5 +1,4 @@
-// Налаштування змінних тегів і динамічні параметри через API (P2-B). Працює тільки з окремою тестовою БД;
-// перевірки з PDF використовують реальний Chrome (пропускаються, якщо Chrome недоступний).
+// Налаштування тегів і динамічні параметри через API. Лише тестова БД; перевірки PDF без Chrome пропускаються.
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -372,7 +371,7 @@ describe('Змінні теги та динамічні параметри че�
     assert.equal(sent.length, 1);
     assert.match(htmls[0], /Керівник: Коваленко О\.М\./);
     assert.match(htmls[0], /Регіон: Львів/);
-    // Адміністратор додав нове обов'язкове поле, якого немає в підписці → лист не надсилається, у журналі — зрозуміла причина.
+    // Нове обов'язкове поле, якого немає в підписці: лист не надсилається, у журналі — причина.
     await save({
       fields: { ...SETTINGS.fields, amount_limit: { label: 'Ліміт', type: 'number', required: true } },
     });
@@ -384,7 +383,7 @@ describe('Змінні теги та динамічні параметри че�
     });
     assert.equal(sent.length, 1);
     const logs = (await h.query('SELECT status,details FROM mail_logs ORDER BY created_at')).rows;
-    // P2-D: несумісність налаштувань підписки з шаблоном — окремий статус config_error (без повторів SMTP).
+    // Несумісність налаштувань підписки — статус config_error без повторів SMTP.
     assert.deepEqual(logs, [
       { status: 'sent', details: '' },
       { status: 'config_error', details: 'Налаштування підписки потребують уваги: Заповніть поле «Ліміт»' },

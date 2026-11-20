@@ -23,7 +23,6 @@ import { History } from './pages/History.jsx';
 import { Profile } from './pages/Profile.jsx';
 import { Subscriptions } from './subscriptions/Subscriptions.jsx';
 
-// Оболонка застосунку: сесія, навігація між розділами, спливні повідомлення й захист від втрати незбережених змін.
 export function App() {
   const [user, setUser] = useState(null),
     [checked, setChecked] = useState(false),
@@ -35,7 +34,7 @@ export function App() {
     [designerId, setDesignerId] = useState(''),
     [pendingNav, setPendingNav] = useState(null);
   const leaveGuard = useRef(null);
-  // Сторінка з незбереженими змінами (конструктор) реєструє перевірку; перехід тоді потребує підтвердження.
+  // Сторінка з незбереженими змінами реєструє перевірку, і перехід тоді потребує підтвердження.
   const guardedNav = fn => {
     if (leaveGuard.current?.()) {
       setPendingNav(() => fn);
@@ -45,7 +44,7 @@ export function App() {
   };
   const noticeSeq = useRef(0);
   const notify = (text, error = false) => setNotice({ text, error, id: ++noticeSeq.current });
-  // Застаріла помилка прибирається після успішної операції (яка сама не показує повідомлення) і при зміні розділу.
+  // Застарілу помилку прибираємо після успішної операції без власного повідомлення і при зміні розділу.
   const clearError = () => setNotice(n => (n?.error ? null : n));
   notify.clearError = clearError;
   const closeNotice = id => setNotice(n => (n && n.id === id ? null : n));
@@ -64,7 +63,7 @@ export function App() {
         setChecked(true);
       })
       .catch(e => {
-        // 401 — звичайний стан «не увійшли»; збій сервера чи БД показуємо, щоб не видавати його за вихід із системи.
+        // 401 — просто «не увійшли»; збій сервера чи БД показуємо, щоб не видавати його за вихід.
         if (e.status >= 500) notify(e.message, true);
         setChecked(true);
       });
@@ -90,7 +89,7 @@ export function App() {
   }
   async function openTemplate(t) {
     try {
-      // Запит шаблону перевіряє доступ до нього; поля форми — з окремого запиту.
+      // Запит шаблону заодно перевіряє доступ до нього.
       const [, p] = await Promise.all([api('/templates/' + t.id), api('/templates/' + t.id + '/parameters')]);
       setGeneration({ template: t, fields: p.fields, key: Date.now() });
       setPage('generate');
@@ -128,7 +127,7 @@ export function App() {
     ...(user.role === 'admin' ? [['admin', Users, 'Адміністрування']] : []),
     ['profile', ShieldCheck, 'Мій профіль'],
   ];
-  // designerTemplate — ID шаблону, який треба відкрити в конструкторі (з адмін-панелі); інакше — новий шаблон.
+  // designerTemplate — ID шаблону з адмін-панелі; без нього конструктор відкриває новий шаблон.
   function go(next, designerTemplate = '') {
     guardedNav(() => {
       setDesignerId(designerTemplate);
