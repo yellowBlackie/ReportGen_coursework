@@ -1,0 +1,57 @@
+# Документація курсової роботи (ТЗ, ПЗ, діаграми) зберігається лише локально
+docs/
+
+# Залежності
+node_modules/
+
+# Секрети й локальні змінні середовища (шаблони .env.example — у репозиторії)
+.env
+.env.*
+!.env.example
+
+# Збірки
+dist/
+build/
+.vite/
+
+# Логи
+*.log
+npm-debug.log*
+
+# Кеші інструментів
+.eslintcache
+.cache/
+coverage/
+
+# Резервні копії й дампи БД
+*.dump
+*.backup
+*.sql.gz
+*.bak
+*.orig
+*~
+*.old
+backup/
+backups/
+
+# Тимчасові файли й артефакти тестів (скріншоти, PDF, створені під час перевірок)
+tmp/
+temp/
+*.tmp
+*.swp
+screenshots/
+
+# Локальні налаштування редакторів, ОС, хостингу та інструментів розробки
+.vscode/
+.idea/
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.ai-memory/
+.ai-memory.toml
+.cursor/
+.vercel/
+.render/
+.DS_Store
+Thumbs.db
+desktop.ini

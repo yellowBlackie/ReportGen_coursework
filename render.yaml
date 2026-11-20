@@ -1,0 +1,55 @@
+# Render Blueprint: API ReportGen (Docker, безкоштовний план, Франкфурт).
+# Секрети не зберігаються в репозиторії: sync:false — Render попросить ввести значення під час створення;
+# JWT_SECRET генерується Render. Автоматичне розгортання вимкнено — лише вручну.
+services:
+  - type: web
+    name: reportgen-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    # Шляхи — від кореня репозиторію. rootDir свідомо не задано: документація Render по-різному описує,
+    # від чого тоді рахуються dockerfilePath і dockerContext (blueprint-spec — від кореня, monorepo — від rootDir).
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: ./server
+    healthCheckPath: /api/health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Vercel rewrite → проксі Render → застосунок: довіряємо двом проксі в X-Forwarded-For.
+      - key: TRUST_PROXY
+        value: "2"
+      # Chromium у контейнері без user namespaces; JS у PDF вимкнено, мережа заблокована, HTML очищено.
+      - key: CHROME_NO_SANDBOX
+        value: "1"
+      # 0,1 CPU / 512 МБ: один PDF одночасно, більші тайм-аути.
+      - key: PDF_MAX_CONCURRENT
+        value: "1"
+      - key: PDF_MAX_QUEUE
+        value: "5"
+      - key: PDF_RENDER_TIMEOUT_MS
+        value: "90000"
+      - key: PDF_QUEUE_TIMEOUT_MS
+        value: "60000"
+      # Планувальник звертається до БД лише перед запусками й не рідше ніж раз на 60 хв (економія годин Neon).
+      - key: SCHEDULER_RECHECK_MIN
+        value: "60"
+      # Пряме (не pooler) підключення Neon з sslmode=require — потрібне для advisory-блокувань планувальника.
+      - key: DATABASE_URL
+        sync: false
+      # Адреса фронтенду Vercel, напр. https://reportgen.vercel.app (без «/» у кінці).
+      - key: FRONTEND_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      # Пошта (необов'язково). На Render Free порти 25/465/587 заблоковано — потрібен порт 2525 або 2587.
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false

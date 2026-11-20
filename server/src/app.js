@@ -1,0 +1,1027 @@
+import { randomBytes } from 'node:crypto';
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
+import rateLimit from 'express-rate-limit';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import multer from 'multer';
+import { query, withTransaction } from './db.js';
+import { blocksToHtml, extractVariables, validateBlocks } from './template.js';
+import { getTemplate, buildReport } from './service.js';
+import { toPdf } from './pdf.js';
+import { sanitizeTemplateHtml, docxToHtml } from './importer.js';
+import { describeParameters, validateSettings, sourceValues, retainSettingsFor } from './parameters.js';
+import { archiveSupported, activeTemplateFilter, requireArchive } from './archive.js';
+import { deleteAccountData, requireAccountDeletion } from './account.js';
+import {
+  scheduleSupported,
+  parseSchedule,
+  resolveSubscriptionParameters,
+  requireSchedule,
+  runParameters,
+  attentionFor,
+  MAX_SUBSCRIPTIONS,
+} from './subscriptions.js';
+import { initialRun } from './schedule.js';
+import { wakeScheduler } from './scheduler.js';
+import { HttpError, ValidationError, isUuid } from './errors.js';
+import { withAdminGuard, assertActingAdmin } from './adminGuard.js';
+
+const app = express();
+app.disable('x-powered-by');
+// За зворотними проксі (Vercel → Render) IP відвідувача береться з X-Forwarded-For лише через довірену кількість
+// проміжних вузлів: TRUST_PROXY=2 для схеми Vercel rewrite → Render. Без змінної (локально) заголовку не довіряємо.
+const TRUST_PROXY = process.env.TRUST_PROXY?.trim();
+if (TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(TRUST_PROXY) ? Number(TRUST_PROXY) : TRUST_PROXY);
+app.use(helmet({ contentSecurityPolicy: false }));
+app.use(cors({ origin: process.env.FRONTEND_URL || 'http://localhost:5173', credentials: true }));
+// Ліміти тіла JSON: загальний — 300 КБ; збереження шаблону — 1 МБ (40 блоків по 4000 символів кирилицею);
+// HTML імпортованого шаблону та чернетки — 5 МБ (HTML із DOCX містить вбудовані зображення).
+const jsonDefault = express.json({ limit: '300kb' }),
+  jsonContent = express.json({ limit: '5mb' }),
+  jsonTemplate = express.json({ limit: '1mb' });
+const CONTENT_ROUTE = /^\/api\/templates\/[^/]+\/content$/,
+  DRAFT_ROUTE = /^\/api\/templates\/draft-(pdf-)?preview$/,
+  TEMPLATE_ROUTE = /^\/api\/templates\/[^/]+$/;
+// Маршрути з більшим лімітом розбирають тіло самі — після авторизації й перевірки частоти, щоб неавторизовані
+// чи надмірні запити не змушували сервер розбирати великий JSON.
+const lateBody = req =>
+  (req.method === 'POST' && (req.path === '/api/templates' || DRAFT_ROUTE.test(req.path))) ||
+  (req.method === 'PUT' && (CONTENT_ROUTE.test(req.path) || TEMPLATE_ROUTE.test(req.path)));
+app.use((req, res, next) => (lateBody(req) ? next() : jsonDefault(req, res, next)));
+app.use(cookieParser());
+app.use(
+  '/api/auth',
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 50,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Забагато спроб входу або реєстрації. Спробуйте пізніше.' },
+  }),
+);
+app.use((req, res, next) => {
+  if (
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
+    req.headers.origin &&
+    req.headers.origin !== (process.env.FRONTEND_URL || 'http://localhost:5173')
+  )
+    return res.status(403).json({ error: 'Недозволене джерело запиту' });
+  next();
+});
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const fail = (res, status, error) => res.status(status).json({ error });
+// Обмеження частоти генерації звітів для кожного користувача (у пам'яті процесу, без Redis).
+// Значення за замовчуванням не заважають звичайній роботі: 10 PDF і 30 переглядів на хвилину.
+const perMinute = (name, fallback) => {
+  const n = Number.parseInt(process.env[name], 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+const userRateLimit = (limit, message, { skip } = {}) =>
+  rateLimit({
+    windowMs: 60 * 1000,
+    limit,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    skip,
+    keyGenerator: req => 'user:' + req.user.id,
+    handler: (_req, res, _next, options) => {
+      if (!res.getHeader('Retry-After'))
+        res.setHeader('Retry-After', String(Math.ceil(options.windowMs / 1000)));
+      fail(res, 429, message);
+    },
+  });
+const pdfRateLimit = userRateLimit(
+  perMinute('PDF_RATE_LIMIT_PER_MIN', 10),
+  'Забагато запитів на формування PDF. Зачекайте хвилину й спробуйте знову.',
+);
+const previewRateLimit = userRateLimit(
+  perMinute('PREVIEW_RATE_LIMIT_PER_MIN', 30),
+  'Забагато запитів на попередній перегляд. Зачекайте хвилину й спробуйте знову.',
+);
+// Усі маршрути з :id працюють з UUID: некоректне значення — 400 ще до звернення до БД.
+// UUID нормалізується до нижнього регістру, щоб порівняння з id з БД (наприклад, «чи це я») було коректним.
+app.param('id', (req, res, next, id) => {
+  if (!isUuid(id)) return fail(res, 400, 'Некоректний ідентифікатор');
+  req.params.id = id.toLowerCase();
+  next();
+});
+const COOKIE = 'reportgen_session';
+const cookieOptions = {
+  httpOnly: true,
+  sameSite: 'strict',
+  secure: process.env.NODE_ENV === 'production',
+  path: '/',
+};
+function sign(user) {
+  if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32)
+    throw new Error('JWT_SECRET must have at least 32 characters');
+  return jwt.sign({ sub: user.id, version: user.token_version }, process.env.JWT_SECRET, {
+    expiresIn: '8h',
+    issuer: 'reportgen',
+  });
+}
+async function auth(req, res, next) {
+  const token = req.cookies[COOKIE];
+  if (!token) return fail(res, 401, 'Потрібна авторизація');
+  let parsed;
+  try {
+    parsed = jwt.verify(token, process.env.JWT_SECRET, { issuer: 'reportgen' });
+  } catch {
+    return fail(res, 401, 'Сеанс закінчився або недійсний');
+  }
+  // Помилка БД — не ознака недійсної сесії: її обробляє загальний обробник (503 при недоступності БД).
+  let found;
+  try {
+    found = await query('SELECT id,email,role,is_blocked,token_version FROM users WHERE id=$1', [parsed.sub]);
+  } catch (err) {
+    return next(err);
+  }
+  if (!found.rowCount || found.rows[0].is_blocked || found.rows[0].token_version !== parsed.version)
+    return fail(res, 401, 'Сеанс недійсний');
+  req.user = found.rows[0];
+  next();
+}
+function admin(req, res, next) {
+  return req.user.role === 'admin' ? next() : fail(res, 403, 'Недостатньо прав');
+}
+function validEmail(email) {
+  return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 255;
+}
+// Складність BCrypt для нових паролів (так само в seed.js). Фіктивний хеш для входу з неіснуючим email має
+// ту саму складність; обчислюється один раз, під час першої такої спроби.
+const BCRYPT_ROUNDS = 12,
+  PASSWORD_MAX_BYTES = 72;
+let dummyHash;
+const missingUserHash = () => (dummyHash ??= bcrypt.hash(randomBytes(16).toString('hex'), BCRYPT_ROUNDS));
+function currentUser(row) {
+  return { id: row.id, email: row.email, role: row.role, is_blocked: row.is_blocked };
+}
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 3 * 1024 * 1024, files: 1 } });
+// Будь-яка помилка розбору multipart (ліміти, обірваний або некоректний запит) — помилка клієнта, 400.
+const uploadSingleFile = (req, res, next) =>
+  upload.single('file')(req, res, err => {
+    if (!err) return next();
+    return fail(
+      res,
+      400,
+      err instanceof multer.MulterError
+        ? 'Завеликий файл або неправильне завантаження'
+        : 'Некоректний формат завантаження',
+    );
+  });
+app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
+app.post(
+  '/api/auth/register',
+  wrap(async (req, res) => {
+    const email = String(req.body.email || '')
+        .trim()
+        .toLowerCase(),
+      password = req.body.password;
+    if (!validEmail(email) || typeof password !== 'string' || password.length < 8)
+      return fail(res, 400, 'Вкажіть коректний email і пароль від 8 символів');
+    // bcrypt враховує лише перші 72 байти UTF-8: довший пароль не приймаємо, щоб він не обрізався непомітно.
+    // Те саме правило на клієнті — client/src/passwordRules.js. Вхід чинних користувачів не змінюється.
+    if (Buffer.byteLength(password, 'utf8') > PASSWORD_MAX_BYTES)
+      return fail(
+        res,
+        400,
+        'Пароль задовгий: не більше 72 байт (72 латинські літери чи цифри або 36 символів кирилицею)',
+      );
+    const hash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+    try {
+      const { rows } = await query(
+        'INSERT INTO users(email,password_hash) VALUES($1,$2) RETURNING id,email,role,is_blocked,token_version',
+        [email, hash],
+      );
+      res.cookie(COOKIE, sign(rows[0]), { ...cookieOptions, maxAge: 8 * 3600 * 1000 });
+      res.status(201).json({ user: currentUser(rows[0]) });
+    } catch (e) {
+      if (e.code === '23505') return fail(res, 409, 'Ця електронна пошта вже зареєстрована');
+      throw e;
+    }
+  }),
+);
+app.post(
+  '/api/auth/login',
+  wrap(async (req, res) => {
+    const email = String(req.body.email || '')
+        .trim()
+        .toLowerCase(),
+      password = String(req.body.password || '');
+    const {
+      rows: [user],
+    } = await query('SELECT * FROM users WHERE email=$1', [email]);
+    // Для неіснуючого email пароль теж перевіряється (проти фіктивного хешу): інакше відповідь була б помітно
+    // швидшою і за часом можна було б визначити, чи зареєстровано адресу.
+    const matches = await bcrypt.compare(password, user?.password_hash ?? (await missingUserHash()));
+    if (!user || !matches) return fail(res, 401, 'Невірний email або пароль');
+    if (user.is_blocked) return fail(res, 403, 'Обліковий запис заблоковано');
+    res.cookie(COOKIE, sign(user), { ...cookieOptions, maxAge: 8 * 3600 * 1000 });
+    res.json({ user: currentUser(user) });
+  }),
+);
+app.post(
+  '/api/auth/logout',
+  auth,
+  wrap(async (req, res) => {
+    await query('UPDATE users SET token_version=token_version+1 WHERE id=$1', [req.user.id]);
+    res.clearCookie(COOKIE, cookieOptions);
+    res.json({ ok: true });
+  }),
+);
+app.get('/api/me', auth, (req, res) => res.json({ user: currentUser(req.user) }));
+app.delete(
+  '/api/me',
+  auth,
+  wrap(async (req, res) => {
+    if (typeof req.body.password !== 'string') return fail(res, 400, 'Підтвердіть пароль');
+    const { rows } = await query('SELECT password_hash FROM users WHERE id=$1', [req.user.id]);
+    if (!rows.length || !(await bcrypt.compare(req.body.password, rows[0].password_hash)))
+      return fail(res, 403, 'Невірний пароль');
+    // Без міграцій 003/004 видалення заборонене (інакше БД каскадно видалила б шаблони й чужі підписки).
+    await requireAccountDeletion();
+    // Одна транзакція: архівування/видалення шаблонів, призупинення чужих підписок, видалення власної історії
+    // й самого користувача, разом із перевіркою «останнього активного адміністратора».
+    const summary = await withAdminGuard(
+      client => deleteAccountData(client, req.user.id),
+      'Не можна видалити останнього активного адміністратора. Спочатку призначте іншого адміністратора.',
+    );
+    res.clearCookie(COOKIE, cookieOptions);
+    res.json({ ok: true, ...summary });
+  }),
+);
+app.get(
+  '/api/users',
+  auth,
+  admin,
+  wrap(async (_req, res) => {
+    const { rows } = await query(
+      'SELECT id,email,role,is_blocked,created_at FROM users ORDER BY created_at DESC LIMIT 200',
+    );
+    res.json({ users: rows });
+  }),
+);
+app.patch(
+  '/api/users/:id',
+  auth,
+  admin,
+  wrap(async (req, res) => {
+    const { role, is_blocked } = req.body;
+    if (role === undefined && is_blocked === undefined)
+      return fail(res, 400, 'Вкажіть роль або статус блокування');
+    if (!['admin', 'user', undefined].includes(role) || ![true, false, undefined].includes(is_blocked))
+      return fail(res, 400, 'Недопустимі параметри');
+    if (req.params.id === req.user.id && (role === 'user' || is_blocked === true))
+      return fail(res, 400, 'Не можна заблокувати себе або зняти власну роль адміністратора');
+    const user = await withAdminGuard(async client => {
+      await assertActingAdmin(client, req.user.id);
+      const { rows } = await client.query(
+        'UPDATE users SET role=COALESCE($2,role),is_blocked=COALESCE($3,is_blocked),token_version=token_version+1 WHERE id=$1 RETURNING id,email,role,is_blocked',
+        [req.params.id, role ?? null, is_blocked ?? null],
+      );
+      if (!rows.length) throw new HttpError(404, 'Користувача не знайдено');
+      return rows[0];
+    }, 'Операцію відхилено: у системі має лишитися щонайменше один активний адміністратор');
+    res.json({ user });
+  }),
+);
+app.get(
+  '/api/templates',
+  auth,
+  wrap(async (req, res) => {
+    const { rows } = await query(
+      "SELECT id,name,description,owner_id,source_type,variables,is_published,created_at,updated_at FROM templates t WHERE (is_published OR owner_id=$1 OR $2='admin')" +
+        (await activeTemplateFilter('t')) +
+        ' ORDER BY updated_at DESC LIMIT 200',
+      [req.user.id, req.user.role],
+    );
+    res.json({ templates: rows });
+  }),
+);
+// Адміністратор може переглянути й архівний шаблон (вміст для перегляду/відновлення); генерація з архіву неможлива.
+app.get(
+  '/api/templates/:id',
+  auth,
+  wrap(async (req, res) => {
+    const t = await getTemplate(req.params.id, req.user, { includeArchived: true });
+    if (!t) return fail(res, 404, 'Шаблон не знайдено');
+    // Email автора — персональні дані: лише для власника й адміністратора.
+    if (req.user.role !== 'admin' && t.owner_id !== req.user.id) delete t.owner_email;
+    res.json({ template: t });
+  }),
+);
+app.post(
+  '/api/templates',
+  auth,
+  jsonTemplate,
+  wrap(async (req, res) => {
+    const { name, description = '', blocks = [], is_published = false } = req.body || {};
+    if (
+      typeof name !== 'string' ||
+      !name.trim() ||
+      name.length > 180 ||
+      typeof description !== 'string' ||
+      description.length > 2000
+    )
+      return fail(res, 400, 'Невірна назва або опис');
+    validateBlocks(blocks);
+    const html = blocksToHtml(blocks);
+    const variables = extractVariables(html);
+    const pub = req.user.role === 'admin' && is_published === true;
+    const { rows } = await query(
+      `INSERT INTO templates(name,description,owner_id,source_type,content_html,blocks,variables,is_published) VALUES($1,$2,$3,'builder',$4,$5,$6,$7) RETURNING *`,
+      [name.trim(), description, req.user.id, html, JSON.stringify(blocks), JSON.stringify(variables), pub],
+    );
+    res.status(201).json({ template: rows[0] });
+  }),
+);
+async function convertUploadedFile(file) {
+  const ext = file.originalname.toLowerCase().split('.').pop();
+  let html;
+  if (ext === 'html' || ext === 'htm') html = file.buffer.toString('utf8');
+  else if (ext === 'docx') {
+    try {
+      html = await docxToHtml(file.buffer);
+    } catch {
+      throw new HttpError(400, 'Не вдалося прочитати DOCX-файл: файл пошкоджений або має інший формат');
+    }
+  } else throw new HttpError(400, 'Підтримуються лише .docx та .html');
+  html = sanitizeTemplateHtml(html);
+  if (!html.trim()) throw new HttpError(400, 'Файл не містить тексту');
+  return { html, sourceType: ext === 'docx' ? 'docx' : 'html' };
+}
+app.post(
+  '/api/templates/upload',
+  auth,
+  admin,
+  uploadSingleFile,
+  wrap(async (req, res) => {
+    const file = req.file,
+      name = String(req.body.name || file?.originalname || '')
+        .trim()
+        .slice(0, 180);
+    if (!file || !name) return fail(res, 400, 'Оберіть файл і введіть назву');
+    const { html, sourceType } = await convertUploadedFile(file);
+    const vars = extractVariables(html);
+    const { rows } = await query(
+      'INSERT INTO templates(name,description,owner_id,source_type,content_html,variables,is_published) VALUES($1,$2,$3,$4,$5,$6,false) RETURNING *',
+      [name, 'Імпортований шаблон', req.user.id, sourceType, html, JSON.stringify(vars)],
+    );
+    res.status(201).json({ template: rows[0] });
+  }),
+);
+app.put(
+  '/api/templates/:id',
+  auth,
+  jsonTemplate,
+  wrap(async (req, res) => {
+    const old = await getTemplate(req.params.id, req.user);
+    if (!old) return fail(res, 404, 'Шаблон не знайдено');
+    if (old.owner_id !== req.user.id && req.user.role !== 'admin')
+      return fail(res, 403, 'Немає доступу до редагування');
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : old.name;
+    if (!name || name.length > 180) return fail(res, 400, 'Невірна назва');
+    let html = old.content_html,
+      blocks = old.blocks,
+      source = old.source_type;
+    if (req.body.blocks !== undefined) {
+      validateBlocks(req.body.blocks);
+      blocks = req.body.blocks;
+      html = blocksToHtml(blocks);
+      source = 'builder';
+    }
+    // Налаштування тегів, яких більше немає у вмісті, не зберігаються (так само, як під час заміни HTML).
+    const settings =
+      Object.hasOwn(old, 'parameter_settings') && html !== old.content_html
+        ? retainSettingsFor(html, old.parameter_settings || {})
+        : null;
+    const pub =
+      req.user.role === 'admin' && typeof req.body.is_published === 'boolean'
+        ? req.body.is_published
+        : old.is_published;
+    const { rows } = await query(
+      `UPDATE templates SET name=$2,description=$3,content_html=$4,blocks=$5,source_type=$6,variables=$7,is_published=$8,updated_at=now()${settings ? ',parameter_settings=$9' : ''} WHERE id=$1 RETURNING *`,
+      [
+        old.id,
+        name,
+        typeof req.body.description === 'string' ? req.body.description.slice(0, 2000) : old.description,
+        html,
+        JSON.stringify(blocks),
+        source,
+        JSON.stringify(extractVariables(html)),
+        pub,
+        ...(settings ? [JSON.stringify(settings)] : []),
+      ],
+    );
+    res.json({ template: rows[0] });
+  }),
+);
+// ---- Керування шаблонами ----
+// Наслідки архівування для підтвердження: підписки (усіх користувачів) і записи історії звітів.
+async function templateUsage(id) {
+  const { rows } = await query(
+    `SELECT
+  (SELECT count(*)::int FROM subscriptions WHERE template_id=$1) AS subscriptions,
+  (SELECT count(*)::int FROM subscriptions WHERE template_id=$1 AND active) AS active_subscriptions,
+  (SELECT count(DISTINCT user_id)::int FROM subscriptions WHERE template_id=$1 AND active) AS subscribers,
+  (SELECT count(*)::int FROM reports WHERE template_id=$1) AS reports`,
+    [id],
+  );
+  return rows[0];
+}
+// Повний список для адміністратора: власник, опис, теги, статус, дати, архів і використання.
+app.get(
+  '/api/admin/templates',
+  auth,
+  admin,
+  wrap(async (_req, res) => {
+    const archive = await archiveSupported();
+    const { rows } =
+      await query(`SELECT t.id,t.name,t.description,t.source_type,t.variables,t.is_published,t.created_at,t.updated_at,t.owner_id,u.email AS owner_email,
+  ${archive ? 't.deleted_at' : 'NULL::timestamptz AS deleted_at'},
+  (SELECT count(*)::int FROM subscriptions s WHERE s.template_id=t.id) AS subscriptions,
+  (SELECT count(*)::int FROM subscriptions s WHERE s.template_id=t.id AND s.active) AS active_subscriptions,
+  (SELECT count(*)::int FROM reports r WHERE r.template_id=t.id) AS reports
+  FROM templates t LEFT JOIN users u ON u.id=t.owner_id ORDER BY t.updated_at DESC LIMIT 500`);
+    res.json({ templates: rows, archive_supported: archive });
+  }),
+);
+// Перегляд (адміністратор бачить і архівні шаблони).
+app.get(
+  '/api/templates/:id/usage',
+  auth,
+  wrap(async (req, res) => {
+    const t = await getTemplate(req.params.id, req.user, { includeArchived: true });
+    if (!t) return fail(res, 404, 'Шаблон не знайдено');
+    if (t.owner_id !== req.user.id && req.user.role !== 'admin') return fail(res, 403, 'Немає доступу');
+    res.json({ usage: await templateUsage(t.id) });
+  }),
+);
+// «Видалення» — архівування: шаблон зникає з каталогу, підписки призупиняються (не видаляються),
+// історія звітів зберігає зв'язок і назву. Адміністратор — будь-який шаблон; власник — лише неопублікований.
+app.delete(
+  '/api/templates/:id',
+  auth,
+  wrap(async (req, res) => {
+    const t = await getTemplate(req.params.id, req.user);
+    if (!t) return fail(res, 404, 'Шаблон не знайдено');
+    if (t.owner_id !== req.user.id && req.user.role !== 'admin')
+      return fail(res, 403, 'Немає прав на видалення цього шаблону');
+    if (req.user.role !== 'admin' && t.is_published)
+      return fail(res, 403, 'Опублікований шаблон може видалити лише адміністратор');
+    await requireArchive();
+    const result = await withTransaction(async client => {
+      const archived = await client.query(
+        'UPDATE templates SET deleted_at=now(),deleted_by=$2,is_published=false,updated_at=now() WHERE id=$1 AND deleted_at IS NULL RETURNING id',
+        [t.id, req.user.id],
+      );
+      if (!archived.rowCount) throw new HttpError(404, 'Шаблон не знайдено');
+      const paused = await client.query(
+        'UPDATE subscriptions SET active=false WHERE template_id=$1 AND active RETURNING id',
+        [t.id],
+      );
+      return { paused_subscriptions: paused.rowCount };
+    });
+    res.json({ ok: true, archived: true, ...result });
+  }),
+);
+// Відновлення з архіву (лише адміністратор). Шаблон лишається неопублікованим, а підписки — призупиненими:
+// користувачі вмикають розсилку самі.
+app.post(
+  '/api/templates/:id/restore',
+  auth,
+  admin,
+  wrap(async (req, res) => {
+    await requireArchive();
+    const t = await getTemplate(req.params.id, req.user, { includeArchived: true });
+    if (!t) return fail(res, 404, 'Шаблон не знайдено');
+    if (!t.deleted_at) return fail(res, 409, 'Шаблон не перебуває в архіві');
+    const { rows } = await query(
+      'UPDATE templates SET deleted_at=NULL,deleted_by=NULL,updated_at=now() WHERE id=$1 RETURNING *',
+      [t.id],
+    );
+    res.json({ template: rows[0], usage: await templateUsage(t.id) });
+  }),
+);
+// Редагування HTML імпортованого шаблону (HTML/DOCX). DOCX редагується як перетворений HTML: оригінальний файл
+// не зберігається. Вміст проходить те саме очищення, що й під час імпорту.
+app.put(
+  '/api/templates/:id/content',
+  auth,
+  jsonContent,
+  wrap(async (req, res) => {
+    const t = await getTemplate(req.params.id, req.user);
+    if (!t) return fail(res, 404, 'Шаблон не знайдено');
+    if (t.owner_id !== req.user.id && req.user.role !== 'admin')
+      return fail(res, 403, 'Немає доступу до редагування');
+    if (t.source_type === 'builder') return fail(res, 400, 'Шаблон конструктора редагується в конструкторі');
+    const raw = req.body?.content_html;
+    if (typeof raw !== 'string' || raw.length > 5 * 1024 * 1024)
+      return fail(res, 400, 'Очікується HTML-вміст шаблону (до 5 МБ)');
+    const html = sanitizeTemplateHtml(raw);
+    if (!html.trim()) return fail(res, 400, 'Шаблон не містить тексту після очищення');
+    const settings = retainSettingsFor(html, t.parameter_settings);
+    res.json({ template: await updateContent(t.id, html, t.source_type, settings) });
+  }),
+);
+// Заміна файлу імпортованого шаблону (адміністратор): ID, назва, опис, публікація й підписки зберігаються.
+app.post(
+  '/api/templates/:id/upload',
+  auth,
+  admin,
+  uploadSingleFile,
+  wrap(async (req, res) => {
+    const t = await getTemplate(req.params.id, req.user);
+    if (!t) return fail(res, 404, 'Шаблон не знайдено');
+    if (t.source_type === 'builder') return fail(res, 400, 'Шаблон конструктора редагується в конструкторі');
+    if (!req.file) return fail(res, 400, 'Оберіть файл DOCX або HTML');
+    const { html, sourceType } = await convertUploadedFile(req.file);
+    res.json({
+      template: await updateContent(t.id, html, sourceType, retainSettingsFor(html, t.parameter_settings)),
+    });
+  }),
+);
+async function updateContent(id, html, sourceType, settings) {
+  const { rows } = await query(
+    'UPDATE templates SET content_html=$2,source_type=$3,variables=$4,parameter_settings=$5,updated_at=now() WHERE id=$1 RETURNING *',
+    [id, html, sourceType, JSON.stringify(extractVariables(html)), JSON.stringify(settings)],
+  );
+  return rows[0];
+}
+// ---- Попередній перегляд незбережених змін ----
+// Чернетка не зберігається: шаблон формується в пам'яті тим самим шляхом, що й під час збереження
+// (validateBlocks → blocksToHtml або sanitizeTemplateHtml), і передається в той самий buildReport,
+// що й генерація PDF. Записів у БД немає (лише читання шаблону, налаштувань тегів і даних звіту).
+//  - {name?, blocks} без template_id — новий шаблон конструктора (налаштування тегів — типові);
+//  - {template_id, name?, blocks} — зміни шаблону конструктора (власник або адміністратор);
+//  - {template_id, content_html} — зміни HTML імпортованого шаблону (власник або адміністратор).
+// Поля без значення показуються маркером «‹Підпис›» (лише в цьому перегляді).
+async function draftTemplate(req) {
+  const body = req.body || {};
+  const { template_id, blocks, content_html } = body;
+  if (body.name !== undefined && (typeof body.name !== 'string' || body.name.length > 180))
+    throw new ValidationError('Назва шаблону — текст до 180 символів', 'name');
+  if ((blocks === undefined) === (content_html === undefined))
+    throw new ValidationError('Очікується вміст чернетки: blocks або content_html');
+  let base = null;
+  if (template_id !== undefined && template_id !== null) {
+    if (!isUuid(template_id)) throw new ValidationError('Некоректний ідентифікатор шаблону');
+    base = await getTemplate(String(template_id).toLowerCase(), req.user);
+    if (!base) throw new HttpError(404, 'Шаблон не знайдено');
+    if (base.owner_id !== req.user.id && req.user.role !== 'admin')
+      throw new HttpError(403, 'Немає доступу до редагування');
+  }
+  let html;
+  if (blocks !== undefined) {
+    if (base && base.source_type !== 'builder')
+      throw new ValidationError('Імпортований шаблон редагується як HTML');
+    validateBlocks(blocks);
+    html = blocksToHtml(blocks);
+  } else {
+    if (!base) throw new ValidationError('Перегляд HTML доступний лише для наявного імпортованого шаблону');
+    if (base.source_type === 'builder')
+      throw new ValidationError('Шаблон конструктора редагується в конструкторі');
+    if (typeof content_html !== 'string' || content_html.length > 5 * 1024 * 1024)
+      throw new ValidationError('Очікується HTML-вміст шаблону (до 5 МБ)');
+    html = sanitizeTemplateHtml(content_html);
+    if (!html.trim()) throw new ValidationError('Шаблон не містить тексту після очищення');
+  }
+  const name = (typeof body.name === 'string' && body.name.trim()) || base?.name || 'Новий шаблон звіту';
+  // Налаштування тегів: ті самі, що збереглися б після збереження чернетки (лише для тегів, які лишилися).
+  const parameter_settings = base ? retainSettingsFor(html, base.parameter_settings || {}) : {};
+  return { id: base?.id || null, name, content_html: html, parameter_settings };
+}
+const draftPreviewRateLimit = userRateLimit(
+  perMinute('DRAFT_PREVIEW_RATE_LIMIT_PER_MIN', 120),
+  'Забагато запитів на попередній перегляд. Перегляд оновиться автоматично за кілька секунд.',
+);
+const htmlDraftRateLimit = userRateLimit(
+  perMinute('DRAFT_HTML_PREVIEW_RATE_LIMIT_PER_MIN', 20),
+  'Забагато запитів на перегляд HTML. Перегляд оновиться автоматично трохи згодом.',
+  { skip: req => req.body?.content_html === undefined },
+);
+app.post(
+  '/api/templates/draft-preview',
+  auth,
+  draftPreviewRateLimit,
+  jsonContent,
+  htmlDraftRateLimit,
+  wrap(async (req, res) => {
+    const t = await draftTemplate(req);
+    const { html, meta } = await buildReport(t, req.user, req.body?.parameters || {}, {
+      preview: true,
+      placeholders: true,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ html, meta });
+  }),
+);
+// Точні сторінки чернетки: справжній PDF; суворіший спільний з /pdf ліміт і та сама черга генерації.
+app.post(
+  '/api/templates/draft-pdf-preview',
+  auth,
+  pdfRateLimit,
+  jsonContent,
+  htmlDraftRateLimit,
+  wrap(async (req, res) => {
+    const t = await draftTemplate(req);
+    const pdf = await toPdf(
+      (await buildReport(t, req.user, req.body?.parameters || {}, { placeholders: true })).html,
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="draft-preview.pdf"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(pdf);
+  }),
+);
+app.post(
+  '/api/templates/:id/preview',
+  auth,
+  previewRateLimit,
+  wrap(async (req, res) => {
+    const t = await getTemplate(req.params.id, req.user);
+    if (!t) return fail(res, 404, 'Шаблон не знайдено');
+    // meta — відомості про неповну вибірку (таблицю обмежено REPORT_ROW_LIMIT рядками).
+    const { html, meta } = await buildReport(t, req.user, req.body?.parameters || {}, { preview: true });
+    res.json({ html, meta });
+  }),
+);
+app.post(
+  '/api/templates/:id/pdf',
+  auth,
+  pdfRateLimit,
+  wrap(async (req, res) => {
+    const t = await getTemplate(req.params.id, req.user);
+    if (!t) return fail(res, 404, 'Шаблон не знайдено');
+    const report = await buildReport(t, req.user, req.body?.parameters || {});
+    const pdf = await toPdf(report.html);
+    const filename = `report-${new Date().toISOString().slice(0, 10)}.pdf`;
+    await query('INSERT INTO reports(user_id,template_id,filename,parameters) VALUES($1,$2,$3,$4)', [
+      req.user.id,
+      t.id,
+      filename,
+      JSON.stringify(report.parameters),
+    ]);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(pdf);
+  }),
+);
+// Точний перегляд сторінок: справжній PDF для показу в панелі (без запису в історію і без завантаження файлу).
+// Викликається лише за явною дією користувача; спільний з /pdf ліміт частоти та та сама черга генерації.
+app.post(
+  '/api/templates/:id/pdf-preview',
+  auth,
+  pdfRateLimit,
+  wrap(async (req, res) => {
+    const t = await getTemplate(req.params.id, req.user);
+    if (!t) return fail(res, 404, 'Шаблон не знайдено');
+    const pdf = await toPdf((await buildReport(t, req.user, req.body?.parameters || {})).html);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="preview.pdf"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(pdf);
+  }),
+);
+app.get(
+  '/api/reports',
+  auth,
+  wrap(async (req, res) => {
+    const { rows } = await query(
+      'SELECT r.id,r.filename,r.created_at,t.name AS template_name,' +
+        ((await archiveSupported()) ? 't.deleted_at IS NOT NULL' : 'false') +
+        ' AS template_archived FROM reports r LEFT JOIN templates t ON t.id=r.template_id WHERE r.user_id=$1 ORDER BY r.created_at DESC LIMIT 50',
+      [req.user.id],
+    );
+    res.json({ reports: rows });
+  }),
+);
+app.get(
+  '/api/departments',
+  auth,
+  wrap(async (_req, res) => {
+    res.json({ departments: await sourceValues('departments') });
+  }),
+);
+// Параметри шаблону (поля динамічної форми). Доступ — як до самого шаблону; адміністратор бачить також
+// приховані поля, системні теги, поля циклів і перелік дозволених типів і джерел значень.
+app.get(
+  '/api/templates/:id/parameters',
+  auth,
+  wrap(async (req, res) => {
+    const t = await getTemplate(req.params.id, req.user);
+    if (!t) return fail(res, 404, 'Шаблон не знайдено');
+    res.json(await describeParameters(t, { admin: req.user.role === 'admin' }));
+  }),
+);
+// Налаштування тегів — лише адміністратор. Зберігаються в templates.parameter_settings (міграція 002).
+app.put(
+  '/api/templates/:id/parameters',
+  auth,
+  admin,
+  wrap(async (req, res) => {
+    const t = await getTemplate(req.params.id, req.user);
+    if (!t) return fail(res, 404, 'Шаблон не знайдено');
+    const settings = validateSettings(t, req.body);
+    try {
+      await query('UPDATE templates SET parameter_settings=$2,updated_at=now() WHERE id=$1', [
+        t.id,
+        JSON.stringify(settings),
+      ]);
+    } catch (err) {
+      if (err?.code === '42703')
+        return fail(res, 503, 'Налаштування змінних недоступні: застосуйте міграцію БД (npm run db:migrate)');
+      throw err;
+    }
+    res.json(await describeParameters({ ...t, parameter_settings: settings }, { admin: true }));
+  }),
+);
+// ---- Підписки на розсилку ----
+// Користувач керує лише власними підписками; адміністратор бачить усі й може призупиняти/відновлювати їх.
+// Будь-яка зміна розкладу, параметрів чи стану скидає next_run_at: планувальник обчислить найближчий запуск
+// від поточного моменту (без «догоняння» за час паузи чи до редагування; уже виконаний слот не повторюється).
+const SUBSCRIPTION_COLUMNS =
+  's.id,s.user_id,s.template_id,s.frequency,s.send_at,s.parameters,s.active,s.created_at,s.last_run_key';
+async function subscriptionView(row, viewer, now = new Date()) {
+  const { content_html, parameter_settings, last_run_key, ...view } = row;
+  view.send_at = String(row.send_at).trim();
+  view.next_run_at = row.active
+    ? row.next_run_at || initialRun({ ...row, send_at: view.send_at, last_run_key }, now)
+    : null;
+  view.retrying = Boolean(row.active && row.retry_attempt > 0);
+  view.attention = await attentionFor(
+    row,
+    row.template_archived ? null : { content_html, parameter_settings },
+  );
+  if (viewer) view.own = row.user_id === viewer.id;
+  return view;
+}
+// templates.parameter_settings з'являється з міграцією 002; без неї — порожні налаштування.
+async function templateSettingsColumn() {
+  const r = await query(
+    "SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='templates' AND column_name='parameter_settings'",
+  );
+  return r.rowCount ? 't.parameter_settings' : "'{}'::jsonb";
+}
+async function listSubscriptions(where, params, viewer) {
+  const schedule = await scheduleSupported(),
+    archive = await archiveSupported();
+  const extra = schedule
+    ? ',s.day_of_week,s.day_of_month,s.report_period,s.next_run_at,s.retry_attempt'
+    : ",CASE WHEN s.frequency='weekly' THEN 1 END AS day_of_week,NULL::smallint AS day_of_month,'fixed' AS report_period,NULL::timestamptz AS next_run_at,0 AS retry_attempt";
+  const settings = await templateSettingsColumn();
+  const { rows } = await query(
+    `SELECT ${SUBSCRIPTION_COLUMNS}${extra},u.email,t.name AS template_name,t.is_published AS template_published,
+  ${archive ? 't.deleted_at IS NOT NULL' : 'false'} AS template_archived,t.content_html,${settings} AS parameter_settings,
+  l.status AS last_status,l.details AS last_details,l.created_at AS last_run_at
+  FROM subscriptions s JOIN users u ON u.id=s.user_id JOIN templates t ON t.id=s.template_id
+  LEFT JOIN LATERAL (SELECT status,details,created_at FROM mail_logs WHERE subscription_id=s.id ORDER BY created_at DESC LIMIT 1) l ON true
+  WHERE ${where} ORDER BY s.created_at DESC LIMIT 300`,
+    params,
+  );
+  return Promise.all(rows.map(r => subscriptionView(r, viewer)));
+}
+app.get(
+  '/api/subscriptions',
+  auth,
+  wrap(async (req, res) => {
+    const subscriptions = await listSubscriptions(
+      "s.user_id=$1 OR $2='admin'",
+      [req.user.id, req.user.role],
+      req.user,
+    );
+    res.json({
+      subscriptions,
+      schedule_supported: await scheduleSupported(),
+      limit: MAX_SUBSCRIPTIONS,
+      own_count: subscriptions.filter(s => s.own).length,
+    });
+  }),
+);
+app.post(
+  '/api/subscriptions',
+  auth,
+  wrap(async (req, res) => {
+    const { template_id } = req.body || {};
+    if (!isUuid(template_id)) return fail(res, 400, 'Оберіть шаблон для розсилки');
+    const supported = await scheduleSupported();
+    const schedule = parseSchedule(req.body, {}, { supported });
+    const t = await getTemplate(template_id, req.user);
+    if (!t || !t.is_published) return fail(res, 400, 'Підписатися можна лише на опублікований шаблон');
+    const params = await resolveSubscriptionParameters(t, req.body.parameters, schedule);
+    const columns = supported
+      ? 'user_id,template_id,frequency,send_at,parameters,day_of_week,day_of_month,report_period'
+      : 'user_id,template_id,frequency,send_at,parameters';
+    const values = supported ? '$1,t.id,$3,$4,$5,$6,$7,$8' : '$1,t.id,$3,$4,$5';
+    const args = [req.user.id, t.id, schedule.frequency, schedule.send_at, JSON.stringify(params)];
+    if (supported) args.push(schedule.day_of_week, schedule.day_of_month, schedule.report_period);
+    const archiveFilter = await activeTemplateFilter('t');
+    const id = await withTransaction(async client => {
+      // Ліміт підписок: транзакційне advisory-блокування на користувача серіалізує паралельні створення,
+      // тому підрахунок і вставка не можуть «проскочити» ліміт.
+      await client.query('SELECT pg_advisory_xact_lock(720503,hashtext($1::text))', [req.user.id]);
+      const {
+        rows: [c],
+      } = await client.query('SELECT count(*)::int AS n FROM subscriptions WHERE user_id=$1', [req.user.id]);
+      if (c.n >= MAX_SUBSCRIPTIONS)
+        throw new HttpError(
+          409,
+          `Досягнуто ліміту: не більше ${MAX_SUBSCRIPTIONS} підписок (разом із призупиненими). Видаліть непотрібні підписки, щоб створити нову`,
+        );
+      // Атомарна перевірка шаблону з блокуванням рядка (FOR SHARE): чекає на паралельне архівування.
+      const { rows } = await client.query(
+        `INSERT INTO subscriptions(${columns}) SELECT ${values} FROM templates t WHERE t.id=$2 AND t.is_published${archiveFilter} FOR SHARE OF t RETURNING id`,
+        args,
+      );
+      if (!rows.length) throw new HttpError(409, 'Шаблон став недоступним для підписки. Оновіть сторінку');
+      return rows[0].id;
+    });
+    const [subscription] = await listSubscriptions('s.id=$1', [id], req.user);
+    wakeScheduler(); // нова розсилка — планувальник перевірить її на найближчому тику
+    res.status(201).json({ subscription });
+  }),
+);
+// Редагування (лише власник) і призупинення/відновлення (власник або адміністратор).
+const EDIT_FIELDS = ['frequency', 'send_at', 'day_of_week', 'day_of_month', 'report_period', 'parameters'];
+app.patch(
+  '/api/subscriptions/:id',
+  auth,
+  wrap(async (req, res) => {
+    if (!isUuid(req.params.id)) return fail(res, 400, 'Некоректний ідентифікатор підписки');
+    const body = req.body || {};
+    const editing = EDIT_FIELDS.some(k => body[k] !== undefined);
+    if (body.active !== undefined && typeof body.active !== 'boolean')
+      return fail(res, 400, 'Поле active має бути true або false');
+    if (!editing && body.active === undefined)
+      return fail(res, 400, 'Очікується поле active або нові налаштування розсилки');
+    const supported = await scheduleSupported();
+    if (editing) requireSchedule(supported);
+    const archive = await archiveSupported();
+    const id = await withTransaction(async client => {
+      // Блокування рядка: паралельні зміни, видалення й захоплення запуску планувальником виконуються по черзі.
+      const {
+        rows: [s],
+      } = await client.query(
+        `SELECT s.*,t.is_published${archive ? ',t.deleted_at' : ''} FROM subscriptions s JOIN templates t ON t.id=s.template_id WHERE s.id=$1 AND (s.user_id=$2 OR $3='admin') FOR UPDATE OF s`,
+        [req.params.id, req.user.id, req.user.role],
+      );
+      if (!s) throw new HttpError(404, 'Підписку не знайдено');
+      if (editing && s.user_id !== req.user.id)
+        throw new HttpError(403, 'Змінювати налаштування можна лише у власній підписці');
+      if ((body.active === true || editing) && s.deleted_at)
+        throw new HttpError(409, 'Шаблон перебуває в архіві — розсилку не можна увімкнути чи змінити');
+      if (body.active === true && !s.is_published)
+        throw new HttpError(
+          409,
+          'Шаблон не опублікований — розсилку можна буде увімкнути після його повторної публікації',
+        );
+      const sets = [],
+        args = [s.id];
+      const set = (col, val) => {
+        args.push(val);
+        sets.push(`${col}=$${args.length}`);
+      };
+      if (body.active !== undefined) set('active', body.active);
+      // Шаблон перевіряється від імені власника підписки (навіть коли змінює адміністратор).
+      const owner = { id: s.user_id, role: 'user' };
+      if (editing) {
+        const schedule = parseSchedule(body, { ...s, send_at: String(s.send_at).trim() }, { supported });
+        const t = await getTemplate(s.template_id, owner);
+        if (!t || !t.is_published)
+          throw new HttpError(
+            409,
+            'Шаблон зараз не опублікований — налаштування можна змінити після його повторної публікації',
+          );
+        const params = await resolveSubscriptionParameters(
+          t,
+          body.parameters !== undefined ? body.parameters : s.parameters,
+          schedule,
+        );
+        for (const [k, v] of Object.entries(schedule)) set(k, v);
+        set('parameters', JSON.stringify(params));
+      } else if (body.active === true) {
+        // Відновлення без змін: налаштування мають бути сумісні з поточним шаблоном.
+        const t = await getTemplate(s.template_id, owner);
+        if (t)
+          try {
+            await runParameters(t, s, initialRun({ ...s, send_at: String(s.send_at).trim() }, new Date()));
+          } catch (err) {
+            if (err instanceof ValidationError)
+              throw new HttpError(
+                409,
+                `Налаштування потребують уваги: ${err.message}. Змініть підписку, щоб відновити розсилку`,
+              );
+            throw err;
+          }
+      }
+      if (supported) {
+        sets.push('next_run_at=NULL', 'retry_slot=NULL', 'retry_attempt=0');
+      }
+      await client.query(`UPDATE subscriptions SET ${sets.join(',')} WHERE id=$1`, args);
+      return s.id;
+    });
+    const [subscription] = await listSubscriptions('s.id=$1', [id], req.user);
+    wakeScheduler();
+    res.json({ subscription });
+  }),
+);
+// Видалення власної підписки разом із її журналом (у текстах помилок SMTP може бути email користувача).
+// Чужі підписки й журнали не зачіпаються.
+app.delete(
+  '/api/subscriptions/:id',
+  auth,
+  wrap(async (req, res) => {
+    if (!isUuid(req.params.id)) return fail(res, 400, 'Некоректний ідентифікатор підписки');
+    const result = await withTransaction(async client => {
+      const {
+        rows: [s],
+      } = await client.query('SELECT id FROM subscriptions WHERE id=$1 AND user_id=$2 FOR UPDATE', [
+        req.params.id,
+        req.user.id,
+      ]);
+      if (!s) throw new HttpError(404, 'Підписку не знайдено');
+      const logs = await client.query('DELETE FROM mail_logs WHERE subscription_id=$1', [s.id]);
+      await client.query('DELETE FROM subscriptions WHERE id=$1', [s.id]);
+      return { deleted_mail_logs: logs.rowCount };
+    });
+    wakeScheduler();
+    res.json({ ok: true, ...result });
+  }),
+);
+// Результати попередніх надсилань (власник або адміністратор).
+app.get(
+  '/api/subscriptions/:id/logs',
+  auth,
+  wrap(async (req, res) => {
+    if (!isUuid(req.params.id)) return fail(res, 400, 'Некоректний ідентифікатор підписки');
+    const {
+      rows: [s],
+    } = await query("SELECT id FROM subscriptions WHERE id=$1 AND (user_id=$2 OR $3='admin')", [
+      req.params.id,
+      req.user.id,
+      req.user.role,
+    ]);
+    if (!s) return fail(res, 404, 'Підписку не знайдено');
+    const { rows } = await query(
+      'SELECT id,status,details,created_at FROM mail_logs WHERE subscription_id=$1 ORDER BY created_at DESC LIMIT 20',
+      [s.id],
+    );
+    res.json({ logs: rows });
+  }),
+);
+app.get(
+  '/api/admin/mail-logs',
+  auth,
+  admin,
+  wrap(async (_req, res) => {
+    const { rows } = await query(
+      'SELECT id,subscription_id,status,details,created_at FROM mail_logs ORDER BY created_at DESC LIMIT 100',
+    );
+    res.json({ logs: rows });
+  }),
+);
+app.use('/api', (_req, res) => fail(res, 404, 'Маршрут не знайдено'));
+// Коди помилок PostgreSQL, що виникають через некоректні вхідні дані (а не збій сервера).
+const PG_INPUT_ERRORS = new Set(['22P02', '22007', '22008', '22001', '22003']);
+// Немає з'єднання з БД: мережеві помилки підключення, класи PostgreSQL 08 (з'єднання) і 57P (сервер зупиняється
+// або перезапускається), вичерпання з'єднань (53300), розрив чи тайм-аут підключення в пулі pg.
+const DB_NETWORK_ERRORS = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  '53300',
+]);
+const dbUnavailable = err =>
+  DB_NETWORK_ERRORS.has(err?.code) ||
+  /^(08|57P0)/.test(err?.code || '') ||
+  /Connection terminated|timeout exceeded when trying to connect/i.test(err?.message || '');
+app.use((err, _req, res, _next) => {
+  if (err instanceof HttpError) {
+    if (err.retryAfter) res.setHeader('Retry-After', String(err.retryAfter));
+    // field — поле форми параметрів, до якого належить помилка перевірки.
+    return err.field
+      ? res.status(err.status).json({ error: err.message, field: err.field })
+      : fail(res, err.status, err.message);
+  }
+  if (err instanceof multer.MulterError) return fail(res, 400, 'Завеликий файл або неправильне завантаження');
+  // Помилки express.json (body-parser): клієнту — лише загальне повідомлення без деталей парсера.
+  if (err?.type === 'entity.parse.failed') return fail(res, 400, 'Некоректний формат JSON у тілі запиту');
+  if (err?.type === 'entity.too.large') return fail(res, 413, 'Завеликий запит');
+  if (err?.type && err.status >= 400 && err.status < 500) return fail(res, 400, 'Некоректний запит');
+  if (PG_INPUT_ERRORS.has(err?.code)) return fail(res, 400, 'Некоректні дані запиту');
+  if (err?.code === '23503')
+    return fail(res, 409, 'Дані змінилися під час виконання запиту. Оновіть сторінку й повторіть дію');
+  console.error(err);
+  if (dbUnavailable(err)) {
+    res.setHeader('Retry-After', '30');
+    return fail(res, 503, 'База даних тимчасово недоступна. Повторіть спробу за хвилину');
+  }
+  return fail(res, 500, 'Внутрішня помилка сервера');
+});
+export default app;
