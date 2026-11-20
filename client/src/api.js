@@ -17,6 +17,7 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
     err.status = res.status;
     err.retryAfter = res.headers.get('Retry-After');
     if (detail?.field) err.field = detail.field;
+    if (detail?.code) err.code = detail.code;
     throw err;
   }
   return res.headers.get('content-type')?.includes('application/pdf') ? res.blob() : res.json();

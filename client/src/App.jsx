@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Auth } from './components/Auth.jsx';
 import { Brand, Notifier } from './components/common.jsx';
+import { takeVerifyToken } from './components/EmailVerification.jsx';
 import { UnsavedConfirm } from './components/draftPreview.jsx';
 import { Designer } from './designer/Designer.jsx';
 import { Admin } from './pages/Admin.jsx';
@@ -32,7 +33,8 @@ export function App() {
     [notice, setNotice] = useState(null),
     [mobileNav, setMobileNav] = useState(false),
     [designerId, setDesignerId] = useState(''),
-    [pendingNav, setPendingNav] = useState(null);
+    [pendingNav, setPendingNav] = useState(null),
+    [verifyToken, setVerifyToken] = useState(takeVerifyToken);
   const leaveGuard = useRef(null);
   // Сторінка з незбереженими змінами реєструє перевірку, і перехід тоді потребує підтвердження.
   const guardedNav = fn => {
@@ -105,10 +107,12 @@ export function App() {
         <p>Завантаження…</p>
       </div>
     );
-  if (!user)
+  if (!user || verifyToken)
     return (
       <>
         <Auth
+          verifyToken={verifyToken}
+          onVerified={() => setVerifyToken('')}
           onAuth={u => {
             setUser(u);
             setPage('catalog');

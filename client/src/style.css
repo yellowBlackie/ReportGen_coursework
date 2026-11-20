@@ -269,6 +269,60 @@ p {
 .auth-mobile-brand {
   display: none;
 }
+.verify-state {
+  display: grid;
+  gap: 14px;
+}
+.verify-state h2,
+.verify-state p {
+  margin: 0;
+}
+.verify-state .text-muted,
+.verify-state .field-error {
+  font-size: 13px;
+  line-height: 1.65;
+}
+.verify-state strong {
+  color: #27334b;
+  overflow-wrap: anywhere;
+}
+.verify-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  background: #eef1ff;
+  color: #4c62d9;
+}
+.verify-icon-ok {
+  background: #e8f6ee;
+  color: #23895a;
+}
+.verify-icon-error {
+  background: #fdecee;
+  color: #c23d4c;
+}
+.verify-resend {
+  gap: 12px;
+  margin-top: 6px;
+}
+.verify-resend .btn {
+  white-space: normal;
+}
+.verify-hint {
+  min-height: 1em;
+  font-size: 12px;
+  color: #5c6982;
+}
+.verify-back {
+  justify-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 6px;
+}
 .btn {
   border: 1px solid #506be2;
   background: #506be2;

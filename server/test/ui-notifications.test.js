@@ -293,7 +293,7 @@ describe('Браузер: спливні повідомлення про пом�
     await ctx.close();
   });
 
-  test('автоматичне закриття через 15 с, ручне закриття, послідовні повідомлення; повідомлення під полем лишається; успіх — без змін', async () => {
+  test('автоматичне закриття через 15 с, ручне закриття, послідовні повідомлення; повідомлення під полем лишається; успіх теж зникає', async () => {
     // Три незалежні вкладки паралельно, щоб не чекати 15 с тричі.
     const auto = (async () => {
       const { page: p, ctx } = await session('nt-user@t.test');
@@ -345,12 +345,24 @@ describe('Браузер: спливні повідомлення про пом�
         () => document.querySelector('.toast span')?.textContent === 'Дані користувача оновлено',
         { timeout: 5000 },
       );
-      await sleep(16000);
+      await sleep(13000);
       assert.deepEqual(
         await toast(p),
         { text: 'Дані користувача оновлено', error: false },
-        'повідомлення про успіх поводяться як раніше',
+        'через 13 с повідомлення про успіх ще видно',
       );
+      await p.waitForFunction(() => !document.querySelector('.toast'), { timeout: 4500 });
+      // Ручне закриття повідомлення про успіх.
+      await p.evaluate(() => {
+        const s = [...document.querySelectorAll('.data-table tbody tr')]
+          .find(r => r.textContent.includes('nt-other@t.test'))
+          .querySelector('select');
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'admin');
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await p.waitForSelector('.toast:not(.toast-error)', { timeout: 5000 });
+      await p.click('.toast button[aria-label="Закрити"]');
+      assert.equal(await toast(p), null);
       await ctx.close();
     })();
     await Promise.all([auto, sequence, success]);

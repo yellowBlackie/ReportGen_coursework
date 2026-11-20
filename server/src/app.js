@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -28,12 +28,31 @@ import { initialRun } from './schedule.js';
 import { wakeScheduler } from './scheduler.js';
 import { HttpError, ValidationError, isUuid } from './errors.js';
 import { withAdminGuard, assertActingAdmin } from './adminGuard.js';
+import {
+  verificationRequired,
+  newToken,
+  saveToken,
+  markUnsent,
+  confirmEmail,
+  sendVerificationEmail,
+  RESEND_COOLDOWN_SEC,
+} from './verification.js';
 
 const app = express();
 app.disable('x-powered-by');
 // Без TRUST_PROXY заголовку X-Forwarded-For не довіряємо; для Vercel → Render потрібно 2.
 const TRUST_PROXY = process.env.TRUST_PROXY?.trim();
 if (TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(TRUST_PROXY) ? Number(TRUST_PROXY) : TRUST_PROXY);
+// Render доступний і напряму, в обхід Vercel, і тоді X-Forwarded-For можна підробити. Vercel додає
+// до кожного запиту секретний заголовок, тож без нього запит відхиляється. /api/health лишається
+// відкритим для перевірок Render і зовнішнього пінгу.
+const ORIGIN_SECRET = process.env.ORIGIN_SECRET;
+const digest = value => createHash('sha256').update(value).digest();
+app.use((req, res, next) => {
+  if (!ORIGIN_SECRET || req.path === '/api/health') return next();
+  if (timingSafeEqual(digest(req.get('x-origin-secret') || ''), digest(ORIGIN_SECRET))) return next();
+  res.status(403).json({ error: 'Доступ лише через сайт ReportGen' });
+});
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors({ origin: process.env.FRONTEND_URL || 'http://localhost:5173', credentials: true }));
 // 1 МБ — 40 блоків по 4000 символів кирилицею; 5 МБ — HTML із DOCX із вбудованими зображеннями.
@@ -130,13 +149,18 @@ async function auth(req, res, next) {
   // Збій БД не означає недійсну сесію — віддаємо його загальному обробнику (503).
   let found;
   try {
-    found = await query('SELECT id,email,role,is_blocked,token_version FROM users WHERE id=$1', [parsed.sub]);
+    // email_verified читаємо лише з увімкненим прапорцем: тоді міграцію 006 перевірено під час запуску.
+    const columns =
+      'id,email,role,is_blocked,token_version' + (verificationRequired() ? ',email_verified' : '');
+    found = await query(`SELECT ${columns} FROM users WHERE id=$1`, [parsed.sub]);
   } catch (err) {
     return next(err);
   }
-  if (!found.rowCount || found.rows[0].is_blocked || found.rows[0].token_version !== parsed.version)
+  const user = found.rows[0];
+  // Сесію непідтверджений користувач міг отримати, поки прапорець був вимкнений.
+  if (!user || user.is_blocked || user.token_version !== parsed.version || user.email_verified === false)
     return fail(res, 401, 'Сеанс недійсний');
-  req.user = found.rows[0];
+  req.user = user;
   next();
 }
 function admin(req, res, next) {
@@ -185,6 +209,7 @@ app.post(
         'Пароль задовгий: не більше 72 байт (72 латинські літери чи цифри або 36 символів кирилицею)',
       );
     const hash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+    if (verificationRequired()) return registerUnverified(res, email, hash);
     try {
       const { rows } = await query(
         'INSERT INTO users(email,password_hash) VALUES($1,$2) RETURNING id,email,role,is_blocked,token_version',
@@ -212,8 +237,95 @@ app.post(
     const matches = await bcrypt.compare(password, user?.password_hash ?? (await missingUserHash()));
     if (!user || !matches) return fail(res, 401, 'Невірний email або пароль');
     if (user.is_blocked) return fail(res, 403, 'Обліковий запис заблоковано');
+    // Без міграції 006 поля email_verified немає — такі облікові записи вважаються підтвердженими.
+    if (user.email_verified === false && verificationRequired())
+      return res.status(403).json({
+        error: 'Спочатку підтвердіть електронну пошту за посиланням із листа',
+        code: 'email_not_verified',
+      });
     res.cookie(COOKIE, sign(user), { ...cookieOptions, maxAge: 8 * 3600 * 1000 });
     res.json({ user: currentUser(user) });
+  }),
+);
+// Непідтверджену адресу можна зареєструвати повторно, щоб чужа реєстрація не «займала» її назавжди.
+// Захопити обліковий запис так не вийде: підтвердження вимагає і лист, і пароль (див. confirmEmail).
+async function registerUnverified(res, email, hash) {
+  const token = newToken();
+  const userId = await withTransaction(async client => {
+    const {
+      rows: [user],
+    } = await client.query(
+      `INSERT INTO users(email,password_hash,email_verified) VALUES($1,$2,false)
+  ON CONFLICT (email) DO UPDATE SET password_hash=EXCLUDED.password_hash,token_version=users.token_version+1
+  WHERE NOT users.email_verified RETURNING id`,
+      [email, hash],
+    );
+    if (!user) throw new HttpError(409, 'Ця електронна пошта вже зареєстрована');
+    if (!(await saveToken(user.id, token, client))) throw resendTooSoon();
+    return user.id;
+  });
+  let sent = true;
+  try {
+    await sendVerificationEmail(email, token);
+  } catch (err) {
+    console.error('Лист підтвердження не надіслано:', err.message);
+    await markUnsent(userId);
+    sent = false;
+  }
+  res.status(201).json({ verification: { email, sent } });
+}
+function resendTooSoon() {
+  const err = new HttpError(429, 'Лист уже надіслано нещодавно. Перевірте пошту або спробуйте пізніше');
+  err.retryAfter = RESEND_COOLDOWN_SEC;
+  return err;
+}
+// Окремо від загального ліміту /api/auth: обмежує кількість листів з однієї IP-адреси.
+const resendLimit = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Забагато запитів на повторне надсилання. Спробуйте пізніше.' },
+});
+const VERIFY_ERRORS = {
+  expired: [410, 'Термін дії посилання минув. Надішліть новий лист підтвердження'],
+  invalid: [400, 'Посилання недійсне або вже використане'],
+  wrong_password: [
+    401,
+    'Неправильний пароль. Якщо ви не пам’ятаєте пароль або не реєструвалися, зареєструйтеся з цією адресою ще раз',
+  ],
+};
+app.post(
+  '/api/auth/verify-email',
+  wrap(async (req, res) => {
+    if (!verificationRequired()) return fail(res, 404, 'Маршрут не знайдено');
+    const result = await confirmEmail(req.body.token, req.body.password);
+    if (result === 'ok') return res.json({ ok: true });
+    const [status, error] = VERIFY_ERRORS[result];
+    res.status(status).json({ error, code: result });
+  }),
+);
+// Відповідь однакова для будь-якої адреси, а лист надсилається без очікування,
+// щоб ні текстом, ні часом відповіді не розкрити, чи зареєстрована пошта.
+app.post(
+  '/api/auth/resend-verification',
+  resendLimit,
+  wrap(async (req, res) => {
+    if (!verificationRequired()) return fail(res, 404, 'Маршрут не знайдено');
+    const email = String(req.body.email || '')
+      .trim()
+      .toLowerCase();
+    if (!validEmail(email)) return fail(res, 400, 'Вкажіть коректну електронну пошту');
+    const {
+      rows: [user],
+    } = await query('SELECT id FROM users WHERE email=$1 AND NOT email_verified', [email]);
+    const token = newToken();
+    if (user && (await saveToken(user.id, token)))
+      sendVerificationEmail(email, token).catch(err => {
+        console.error('Лист підтвердження не надіслано:', err.message);
+        return markUnsent(user.id).catch(() => {});
+      });
+    res.json({ ok: true, retry_after: RESEND_COOLDOWN_SEC });
   }),
 );
 app.post(

@@ -36,12 +36,13 @@ export function Button({
   );
 }
 
-export const ERROR_TOAST_MS = 15000;
+export const TOAST_MS = 15000;
 
+// Кожне нове повідомлення має свій id, тож старий таймер не закриє нове.
 export function Notifier({ message, onClose }) {
   useEffect(() => {
-    if (!message?.error) return;
-    const timer = setTimeout(() => onClose(message.id), ERROR_TOAST_MS);
+    if (!message) return;
+    const timer = setTimeout(() => onClose(message.id), TOAST_MS);
     return () => clearTimeout(timer);
   }, [message?.id]);
   if (!message) return null;

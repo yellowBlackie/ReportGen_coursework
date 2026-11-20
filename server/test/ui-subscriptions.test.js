@@ -300,6 +300,10 @@ describe('Браузер: сторінка «Розсилка» (P2-D)', { skip 
 
   test('розсилка зі сторінки генерації: форма з обраним шаблоном і параметрами', async () => {
     const { page: p, ctx } = await session('us-user@t.test');
+    // Каталог завантажується вже після входу.
+    await p.waitForFunction(() =>
+      [...document.querySelectorAll('.template-card h3')].some(h => h.textContent === 'Продажі за період'),
+    );
     await p.evaluate(() =>
       [...document.querySelectorAll('.template-card')]
         .find(c => c.querySelector('h3').textContent === 'Продажі за період')

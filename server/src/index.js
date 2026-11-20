@@ -2,6 +2,7 @@ import 'dotenv/config';
 import app from './app.js';
 import { pool } from './db.js';
 import { startScheduler } from './scheduler.js';
+import { verificationRequired, verificationSupported } from './verification.js';
 
 // Без надійного JWT_SECRET вхід неможливий, тому сервер не стартує взагалі.
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
@@ -17,10 +18,17 @@ if (/-pooler\./.test(process.env.DATABASE_URL)) {
 const port = Number(process.env.PORT || 4000);
 try {
   await pool.query('SELECT 1');
+  if (verificationRequired()) {
+    if (!(await verificationSupported()))
+      throw new Error(
+        'EMAIL_VERIFICATION_REQUIRED=true, але міграцію 006 не застосовано (npm run db:migrate)',
+      );
+    if (!process.env.SMTP_HOST) console.warn('Підтвердження email увімкнено, але SMTP_HOST не задано');
+  }
   app.listen(port, () => console.log(`ReportGen API http://localhost:${port}`));
   startScheduler();
 } catch (err) {
-  console.error('Cannot connect to PostgreSQL:', err.message);
+  console.error('Cannot start ReportGen API:', err.message);
   process.exitCode = 1;
   await pool.end();
 }
