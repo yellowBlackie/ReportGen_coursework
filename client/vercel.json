@@ -3,18 +3,22 @@
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
-  "rewrites": [
+  "routes": [
     {
-      "source": "/api/:path*",
-      "destination": "https://reportgen-api.onrender.com/api/:path*"
-    }
-  ],
-  "headers": [
-    {
-      "source": "/api/(.*)",
-      "headers": [
-        { "key": "x-vercel-enable-rewrite-caching", "value": "0" }
+      "src": "/api/(.*)",
+      "dest": "https://reportgen-api.onrender.com/api/$1",
+      "headers": { "x-vercel-enable-rewrite-caching": "0" },
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "set",
+          "target": { "key": "x-origin-secret" },
+          "args": "$ORIGIN_SECRET",
+          "env": ["ORIGIN_SECRET"]
+        }
       ]
-    }
+    },
+    { "handle": "filesystem" },
+    { "src": "/[^.]*", "dest": "/index.html" }
   ]
 }

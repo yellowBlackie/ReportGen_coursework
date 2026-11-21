@@ -46,7 +46,8 @@ services:
       # Обов'язкове підтвердження email; вмикати лише після міграції 006 і перевірки SMTP.
       - key: EMAIL_VERIFICATION_REQUIRED
         value: "false"
-      # Пошта (необов'язково). На Render Free порти 25/465/587 заблоковано; для Resend використовується 2587.      - key: SMTP_HOST
+      # Пошта (необов'язково). На Render Free порти 25/465/587 заблоковано; для Resend використовується 2587.
+      - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT
         sync: false
