@@ -10,6 +10,7 @@ const FRONTEND = 'http://localhost:5173';
 // TRUST_PROXY — щоб кожен запит мав свою IP-адресу й не впирався в загальний ліміт /api/auth.
 const h = await createHarness({ TRUST_PROXY: '1', FRONTEND_URL: FRONTEND });
 const { applySchema } = await import('../src/schema.js');
+const { verificationSupported } = await import('../src/verification.js');
 const NEW_PASSWORD = 'Another-pass-77';
 const sha256 = s => createHash('sha256').update(s).digest('hex');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -344,6 +345,39 @@ describe('Підтвердження email', { skip: h.skip }, () => {
     assert.equal(list.json.users.length, 2);
     await h.createUser('old-blocked@t.test', { blocked: true });
     assert.equal((await login('old-blocked@t.test')).status, 403, 'блокування діє як раніше');
+  });
+
+  test('новий код до міграції 006 (прапорець вимкнено) працює як раніше; після міграції старі записи підтверджені', async () => {
+    process.env.EMAIL_VERIFICATION_REQUIRED = 'false';
+    await h.query('DROP TABLE email_verifications');
+    await h.query('ALTER TABLE users DROP COLUMN email_verified, DROP COLUMN email_verified_at');
+    try {
+      assert.equal(await verificationSupported(), false, 'сервер із прапорцем true відмовився б стартувати');
+      const admin = await h.createUser('pre-admin@t.test', { role: 'admin' });
+      const r = await register('pre-new@t.test');
+      assert.equal(r.status, 201, r.text);
+      const cookie = sessionCookie(r);
+      assert.equal((await h.api('GET', '/api/me', { headers: { cookie } })).status, 200);
+      assert.equal((await login('pre-new@t.test')).status, 200);
+      assert.equal((await h.api('GET', '/api/users', { user: admin })).status, 200);
+      assert.equal((await verify(randomBytes(32).toString('base64url'))).status, 404);
+      assert.equal((await resend('pre-new@t.test')).status, 404);
+      const del = await h.api('DELETE', '/api/me', { headers: { cookie }, body: { password: PASSWORD } });
+      assert.equal(del.status, 200, del.text);
+      await register('pre-kept@t.test');
+    } finally {
+      await applySchema(h.pool);
+    }
+    const { rows } = await h.query('SELECT email,email_verified,email_verified_at FROM users ORDER BY email');
+    assert.deepEqual(
+      rows.map(u => [u.email, u.email_verified, u.email_verified_at]),
+      [
+        ['pre-admin@t.test', true, null],
+        ['pre-kept@t.test', true, null],
+      ],
+    );
+    process.env.EMAIL_VERIFICATION_REQUIRED = 'true';
+    assert.equal((await login('pre-kept@t.test')).status, 200, 'після міграції й увімкнення доступ зберігся');
   });
 
   test('міграцію можна виконати повторно: паролі, ролі, сесії й статуси не змінюються', async () => {

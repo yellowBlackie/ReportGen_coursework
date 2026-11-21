@@ -40,8 +40,13 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
-      # Пошта (необов'язково). На Render Free порти 25/465/587 заблоковано — потрібен порт 2525 або 2587.
-      - key: SMTP_HOST
+      # Той самий секрет, що й у змінній ORIGIN_SECRET проєкту Vercel (32+ символи). Порожньо — перевірку вимкнено.
+      - key: ORIGIN_SECRET
+        sync: false
+      # Обов'язкове підтвердження email; вмикати лише після міграції 006 і перевірки SMTP.
+      - key: EMAIL_VERIFICATION_REQUIRED
+        value: "false"
+      # Пошта (необов'язково). На Render Free порти 25/465/587 заблоковано; для Resend використовується 2587.      - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT
         sync: false

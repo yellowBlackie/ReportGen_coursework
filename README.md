@@ -250,29 +250,44 @@ npm run build       # production-збірка
    ```
    `db:migrate` створює схему й застосовує міграції 002–006 (ідемпотентно). `seed` додає адміністратора, демо-шаблон і демо-продажі. Значення задаються лише на час команди, у `server/.env` не записуються.
 3. **Render.** New → Blueprint → репозиторій (файл `render.yaml`) або Web Service вручну з тими самими параметрами: Docker, Dockerfile `server/Dockerfile`, контекст збірки `server`, план Free, регіон Frankfurt, health check `/api/health`. Введіть `DATABASE_URL` (пряме підключення Neon) і `FRONTEND_URL` (`https://<проєкт>.vercel.app`, без `/` у кінці); `JWT_SECRET` Render згенерує. Запишіть адресу сервісу `https://<сервіс>.onrender.com`.
-4. **Vercel.** У `client/vercel.json` замініть `REPLACE-WITH-RENDER-SERVICE` на назву сервісу Render. Імпортуйте проєкт: Root Directory — `client`, Framework — Vite. Змінна середовища: `VITE_API_URL=/api`.
+4. **Vercel.** У `client/vercel.json` адреса API — `https://reportgen-api.onrender.com`; для іншого сервісу Render замініть її. Імпортуйте проєкт: Root Directory — `client`, Framework — Vite. Змінна середовища: `VITE_API_URL=/api`.
 5. **Пошта (необов'язково).** На Render Free вихідні порти SMTP 25/465/587 заблоковано. Потрібен поштовий сервіс з альтернативним портом (наприклад, 2525 або 2587); задайте `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` на Render.
 6. **Утримання Render активним (для розсилок).** Безкоштовний сервіс засинає через 15 хв без запитів, і планувальник тоді не працює. Створіть на cron-job.org (безкоштовно) завдання `GET https://<сервіс>.onrender.com/api/health` кожні 14 хв. `/api/health` не звертається до БД, тож Neon між запусками розсилок «спить».
 7. **Перевірка після розгортання:** вхід адміністратора, каталог, попередній перегляд і PDF (перший PDF після запуску — до 30–60 с), конструктор, створення розсилки.
-8. **Закриття прямого доступу до Render (рекомендовано, ще не виконано).** Згенеруйте секрет
-   (`openssl rand -hex 32`), додайте його як змінну `ORIGIN_SECRET` у проєкт Vercel і замініть у `client/vercel.json`
-   блок `rewrites` на `routes`, що додає заголовок до кожного запиту `/api/*`
-   (`routes` не поєднується з `rewrites`/`headers`, тому перевірте на Preview-розгортанні):
+8. **Закриття прямого доступу до Render (рекомендовано, ще не виконано).** Згенеруйте секрет щонайменше
+   з 32 символів (`openssl rand -hex 32`) і додайте його як змінну `ORIGIN_SECRET` у проєкт Vercel. Потім замініть
+   `client/vercel.json` таким вмістом (`routes` замість `rewrites` і `headers`; файл проходить перевірку схемою
+   `https://openapi.vercel.sh/vercel.json`, але перед production його треба перевірити на Preview-розгортанні):
    ```json
-   "routes": [
-     {
-       "src": "/api/(.*)",
-       "dest": "https://reportgen-api.onrender.com/api/$1",
-       "transforms": [
-         { "type": "request.headers", "op": "set", "target": { "key": "x-origin-secret" },
-           "args": "$ORIGIN_SECRET", "env": ["ORIGIN_SECRET"] }
-       ]
-     },
-     { "handle": "filesystem" }
-   ]
+   {
+     "$schema": "https://openapi.vercel.sh/vercel.json",
+     "framework": "vite",
+     "buildCommand": "npm run build",
+     "outputDirectory": "dist",
+     "routes": [
+       {
+         "src": "/api/(.*)",
+         "dest": "https://reportgen-api.onrender.com/api/$1",
+         "headers": { "x-vercel-enable-rewrite-caching": "0" },
+         "transforms": [
+           {
+             "type": "request.headers",
+             "op": "set",
+             "target": { "key": "x-origin-secret" },
+             "args": "$ORIGIN_SECRET",
+             "env": ["ORIGIN_SECRET"]
+           }
+         ]
+       },
+       { "handle": "filesystem" }
+     ]
+   }
    ```
-   Спершу розгорніть Vercel (API без `ORIGIN_SECRET` заголовок ігнорує), переконайтеся, що сайт працює, і лише тоді
-   задайте той самий `ORIGIN_SECRET` на Render. `/api/health` лишається відкритим для перевірки Render і пінгу.
+   `op: "set"` замінює заголовок, тож відвідувач не може підставити свій. Значення береться зі змінної Vercel
+   під час запиту й не потрапляє ні в Git, ні в збірку клієнта. Якщо змінну не задано, Vercel надішле
+   буквальний рядок `$ORIGIN_SECRET`. Тому спершу розгорніть Vercel (API без `ORIGIN_SECRET` заголовок
+   ігнорує), переконайтеся, що сайт працює, і лише тоді задайте той самий `ORIGIN_SECRET` на Render. Сервер не
+   запуститься із секретом, коротшим за 32 символи. `/api/health` лишається відкритим для перевірки Render і пінгу.
 
 ### Обмеження безкоштовних тарифів
 

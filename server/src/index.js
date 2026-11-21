@@ -9,6 +9,11 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
   console.error('JWT_SECRET має містити щонайменше 32 символи (server/.env або змінні середовища хостингу)');
   process.exit(1);
 }
+// Відповіді 403 на неправильний секрет не обмежуються лімітами, тому короткий секрет можна підібрати.
+if (process.env.ORIGIN_SECRET && process.env.ORIGIN_SECRET.length < 32) {
+  console.error('ORIGIN_SECRET має містити щонайменше 32 символи (наприклад, openssl rand -hex 32)');
+  process.exit(1);
+}
 // Пулер Neon у режимі транзакцій не підтримує session-level advisory-блокувань, на яких тримається
 // захист від дублювання листів, тому потрібне пряме підключення.
 if (/-pooler\./.test(process.env.DATABASE_URL)) {

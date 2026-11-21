@@ -137,6 +137,10 @@ describe('Браузер: підтвердження email', { skip }, () => {
     assert.equal(await p.$('.sidebar'), null, 'сеанс не відкрито');
 
     const link = await openLink(ctx, tokenOf(await smtp.waitFor(1)));
+    // Саме відкриття посилання (як це робить поштовий сканер) нічого не підтверджує.
+    await link.waitForSelector('.verify-state input[type=password]');
+    const { rows } = await h.query('SELECT email_verified FROM users WHERE email=$1', ['ui-new@t.test']);
+    assert.equal(rows[0].email_verified, false);
     assert.equal(await link.evaluate(() => location.hash), '', 'токен прибрано з адреси');
     // Неправильний пароль — помилка під полем, посилання лишається чинним.
     await confirm(link, 'Wrong-password-1');

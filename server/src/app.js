@@ -166,6 +166,10 @@ async function auth(req, res, next) {
 function admin(req, res, next) {
   return req.user.role === 'admin' ? next() : fail(res, 403, 'Недостатньо прав');
 }
+const normalizeEmail = value =>
+  String(value || '')
+    .trim()
+    .toLowerCase();
 function validEmail(email) {
   return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 255;
 }
@@ -194,9 +198,7 @@ app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
 app.post(
   '/api/auth/register',
   wrap(async (req, res) => {
-    const email = String(req.body.email || '')
-        .trim()
-        .toLowerCase(),
+    const email = normalizeEmail(req.body.email),
       password = req.body.password;
     if (!validEmail(email) || typeof password !== 'string' || password.length < 8)
       return fail(res, 400, 'Вкажіть коректний email і пароль від 8 символів');
@@ -226,9 +228,7 @@ app.post(
 app.post(
   '/api/auth/login',
   wrap(async (req, res) => {
-    const email = String(req.body.email || '')
-        .trim()
-        .toLowerCase(),
+    const email = normalizeEmail(req.body.email),
       password = String(req.body.password || '');
     const {
       rows: [user],
@@ -312,9 +312,7 @@ app.post(
   resendLimit,
   wrap(async (req, res) => {
     if (!verificationRequired()) return fail(res, 404, 'Маршрут не знайдено');
-    const email = String(req.body.email || '')
-      .trim()
-      .toLowerCase();
+    const email = normalizeEmail(req.body.email);
     if (!validEmail(email)) return fail(res, 400, 'Вкажіть коректну електронну пошту');
     const {
       rows: [user],
@@ -930,7 +928,6 @@ app.patch(
   '/api/subscriptions/:id',
   auth,
   wrap(async (req, res) => {
-    if (!isUuid(req.params.id)) return fail(res, 400, 'Некоректний ідентифікатор підписки');
     const body = req.body || {};
     const editing = EDIT_FIELDS.some(k => body[k] !== undefined);
     if (body.active !== undefined && typeof body.active !== 'boolean')
@@ -1014,7 +1011,6 @@ app.delete(
   '/api/subscriptions/:id',
   auth,
   wrap(async (req, res) => {
-    if (!isUuid(req.params.id)) return fail(res, 400, 'Некоректний ідентифікатор підписки');
     const result = await withTransaction(async client => {
       const {
         rows: [s],
@@ -1035,7 +1031,6 @@ app.get(
   '/api/subscriptions/:id/logs',
   auth,
   wrap(async (req, res) => {
-    if (!isUuid(req.params.id)) return fail(res, 400, 'Некоректний ідентифікатор підписки');
     const {
       rows: [s],
     } = await query("SELECT id FROM subscriptions WHERE id=$1 AND (user_id=$2 OR $3='admin')", [

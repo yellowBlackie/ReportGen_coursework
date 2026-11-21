@@ -1,4 +1,4 @@
-// Спливні повідомлення про помилки в браузері. Production-збірка клієнта в тимчасовому каталозі ОС; тестова БД.
+// Спливні повідомлення в браузері (помилки й успіх). Production-збірка клієнта в тимчасовому каталозі ОС; тестова БД.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
@@ -31,7 +31,7 @@ const skip =
   (!existsSync(VITE) && 'не встановлено залежності клієнта (client/node_modules)');
 const DATE_ERROR = 'Дата початку пізніше дати кінця';
 
-describe('Браузер: спливні повідомлення про помилки', { skip }, () => {
+describe('Браузер: спливні повідомлення', { skip }, () => {
   let browser, apiServer, vite, work;
   before(async () => {
     await h.start();
