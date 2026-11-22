@@ -11,7 +11,15 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { api } from './api.js';
+import {
+  SESSION_EXPIRED_MESSAGE,
+  api,
+  beginSession,
+  endSession,
+  isCurrentSession,
+  onSessionExpired,
+  sessionEpoch,
+} from './api.js';
 import { Auth } from './components/Auth.jsx';
 import { Brand, Notifier } from './components/common.jsx';
 import { takeVerifyToken } from './components/EmailVerification.jsx';
@@ -45,23 +53,57 @@ export function App() {
     fn();
   };
   const noticeSeq = useRef(0);
-  const notify = (text, error = false) => setNotice({ text, error, id: ++noticeSeq.current });
+  const showNotice = (text, error = false) => setNotice({ text, error, id: ++noticeSeq.current });
+  // Про завершення сесії повідомляє лише обробник нижче, один раз; помилки 401 окремих запитів,
+  // зокрема запізнілих або паралельних, не показуємо.
+  const notify = (text, error = false) => {
+    if (text !== SESSION_EXPIRED_MESSAGE) showNotice(text, error);
+  };
   // Застарілу помилку прибираємо після успішної операції без власного повідомлення і при зміні розділу.
   const clearError = () => setNotice(n => (n?.error ? null : n));
   notify.clearError = clearError;
   const closeNotice = id => setNotice(n => (n && n.id === id ? null : n));
+  // Запізніла відповідь попередньої сесії (інший користувач) стан не змінює.
   async function refresh() {
+    const epoch = sessionEpoch();
     try {
       const r = await api('/templates');
-      setTemplates(r.templates);
+      if (isCurrentSession(epoch)) setTemplates(r.templates);
     } catch (e) {
-      notify(e.message, true);
+      if (isCurrentSession(epoch)) notify(e.message, true);
     }
   }
+  // Сесія починається синхронно, до рендеру сторінок, щоб їхні перші запити вже належали їй.
+  function signIn(u) {
+    beginSession();
+    setUser(u);
+  }
+  // Локальний вихід: сторінки з незбереженими змінами вже не можуть нічого зберегти.
+  const loggingOut = useRef(false);
+  // Дані попереднього користувача очищаються, щоб не з'явитися в сесії наступного.
+  function signOutLocally() {
+    endSession();
+    leaveGuard.current = null;
+    setPendingNav(null);
+    setMobileNav(false);
+    setTemplates([]);
+    setGeneration(null);
+    setDesignerId('');
+    setUser(null);
+    setPage('catalog');
+  }
+  useEffect(
+    () =>
+      onSessionExpired(() => {
+        signOutLocally();
+        if (!loggingOut.current) showNotice(SESSION_EXPIRED_MESSAGE, true);
+      }),
+    [],
+  );
   useEffect(() => {
     api('/me')
       .then(r => {
-        setUser(r.user);
+        signIn(r.user);
         setChecked(true);
       })
       .catch(e => {
@@ -81,23 +123,33 @@ export function App() {
       });
       return;
     }
+    loggingOut.current = true;
+    const epoch = sessionEpoch();
     try {
       await api('/auth/logout', { method: 'POST' });
-      setUser(null);
-      setPage('catalog');
+      signOutLocally();
     } catch (e) {
-      notify(e.message, true);
+      // Сесія вже недійсна: локальний вихід зазвичай уже виконав обробник onSessionExpired,
+      // тому тут — лише якщо сесія досі та сама. Інші помилки (500, мережа) показуємо.
+      if (e.sessionExpired) {
+        if (isCurrentSession(epoch)) signOutLocally();
+      } else notify(e.message, true);
+    } finally {
+      loggingOut.current = false;
     }
   }
   async function openTemplate(t) {
+    const epoch = sessionEpoch();
     try {
       // Запит шаблону заодно перевіряє доступ до нього.
       const [, p] = await Promise.all([api('/templates/' + t.id), api('/templates/' + t.id + '/parameters')]);
+      // Поки йшли запити, користувач міг вийти, а інший — увійти.
+      if (!isCurrentSession(epoch)) return;
       setGeneration({ template: t, fields: p.fields, key: Date.now() });
       setPage('generate');
       clearError();
     } catch (e) {
-      notify(e.message, true);
+      if (isCurrentSession(epoch)) notify(e.message, true);
     }
   }
   if (!checked)
@@ -114,7 +166,7 @@ export function App() {
           verifyToken={verifyToken}
           onVerified={() => setVerifyToken('')}
           onAuth={u => {
-            setUser(u);
+            signIn(u);
             setPage('catalog');
             clearError();
           }}
@@ -248,7 +300,7 @@ export function App() {
           {page === 'subscriptions' && <Subscriptions notify={notify} templates={templates} />}
           {page === 'history' && <History notify={notify} />}
           {page === 'profile' && (
-            <Profile user={user} notify={notify} onDelete={() => setUser(null)} onLogout={signOut} />
+            <Profile user={user} notify={notify} onDelete={signOutLocally} onLogout={signOut} />
           )}
           {pendingNav && (
             <UnsavedConfirm
