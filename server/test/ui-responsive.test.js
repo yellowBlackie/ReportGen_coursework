@@ -211,7 +211,7 @@ describe('Браузер: адаптивність розділів (320–390 p
       await p.evaluate(() =>
         [...document.querySelectorAll('.template-card')]
           .find(c => c.querySelector('h3').textContent.startsWith('Звіт про продажі'))
-          .querySelector('.template-footer button')
+          .querySelector('.template-footer a')
           .click(),
       );
       await p.waitForSelector('#param-date_from');

@@ -276,7 +276,7 @@ describe('Браузер: завершення сесії (401)', { skip }, () =
     await page.waitForSelector('.template-card');
     // Відкриття шаблону — два паралельні захищені запити, обидва отримують 401.
     await invalidate('s7@t.test');
-    await page.click('.template-card .template-footer button');
+    await page.click('.template-card .template-footer a');
     await assertSignedOut(page);
     await sleep(500);
     assert.deepEqual(await toasts(page), [SESSION_MESSAGE], 'рівно одне повідомлення');
@@ -366,7 +366,7 @@ describe('Браузер: завершення сесії (401)', { skip }, () =
     const heldParams = await holdFirst(page, url => url.endsWith(`/api/templates/${privateA.id}/parameters`));
     await page.evaluate(n => {
       const card = [...document.querySelectorAll('.template-card')].find(c => c.textContent.includes(n));
-      card.querySelector('.template-footer button').click();
+      card.querySelector('.template-footer a').click();
     }, A_TEMPLATE);
     const lateParams = await heldParams('запит параметрів шаблону A');
     await logout(page);

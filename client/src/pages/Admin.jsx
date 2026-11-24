@@ -5,7 +5,7 @@ import { Button } from '../components/common.jsx';
 import { mailStatus } from '../subscriptions/Subscriptions.jsx';
 import { TemplatesManager } from '../templates/TemplatesManager.jsx';
 
-export function Admin({ templates, refresh, notify, onOpenDesigner }) {
+export function Admin({ templates, refresh, notify, onOpenDesigner, setLeaveGuard }) {
   const [users, setUsers] = useState([]),
     [logs, setLogs] = useState([]),
     [file, setFile] = useState(null),
@@ -170,6 +170,7 @@ export function Admin({ templates, refresh, notify, onOpenDesigner }) {
         notify={notify}
         refresh={refresh}
         onOpenDesigner={onOpenDesigner}
+        setLeaveGuard={setLeaveGuard}
         templates={templates}
       />
     </>

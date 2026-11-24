@@ -217,6 +217,17 @@ export function UnsavedConfirm({
   );
 }
 
+// Реєструє в App перевірку незбережених змін: перехід на іншу адресу (меню, посилання, кнопки
+// браузера) тоді потребує підтвердження. isDirty читається в момент переходу, тому завжди актуальна.
+export function useLeaveGuard(setLeaveGuard, isDirty) {
+  const check = useRef(isDirty);
+  check.current = isDirty;
+  useEffect(() => {
+    setLeaveGuard?.(() => check.current());
+    return () => setLeaveGuard?.(null);
+  }, []);
+}
+
 export function useBeforeUnload(dirty) {
   useEffect(() => {
     if (!dirty) return;

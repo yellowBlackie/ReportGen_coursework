@@ -2,7 +2,12 @@ import { Check, FileText, FileUp, LayoutTemplate, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api, shortDate } from '../api.js';
 import { Button, Modal } from '../components/common.jsx';
-import { DraftPreviewPane, UnsavedConfirm, useBeforeUnload } from '../components/draftPreview.jsx';
+import {
+  DraftPreviewPane,
+  UnsavedConfirm,
+  useBeforeUnload,
+  useLeaveGuard,
+} from '../components/draftPreview.jsx';
 import { TagSettings } from './TagSettings.jsx';
 
 export const SOURCE_LABELS = { builder: 'Конструктор', html: 'HTML', docx: 'DOCX' };
@@ -172,7 +177,7 @@ export function TemplateView({ template, notify, onClose }) {
 }
 
 // Вміст редагується в конструкторі або як HTML / заміною файлу — залежно від типу шаблону.
-export function TemplateEdit({ template, notify, onClose, onSaved, onOpenDesigner }) {
+export function TemplateEdit({ template, notify, onClose, onSaved, onOpenDesigner, setLeaveGuard }) {
   const [full, setFull] = useState(null),
     [name, setName] = useState(template.name),
     [description, setDescription] = useState(template.description || ''),
@@ -186,6 +191,7 @@ export function TemplateEdit({ template, notify, onClose, onSaved, onOpenDesigne
     Boolean(full) &&
     (html !== full.content_html || name !== full.name || description !== (full.description || ''));
   useBeforeUnload(dirty);
+  useLeaveGuard(setLeaveGuard, () => dirty);
   const requestClose = () => (dirty ? setConfirmClose(true) : onClose());
   useEffect(() => {
     let active = true;
@@ -364,7 +370,7 @@ export function TemplateEdit({ template, notify, onClose, onSaved, onOpenDesigne
   );
 }
 
-export function TemplatesManager({ notify, refresh, onOpenDesigner, templates }) {
+export function TemplatesManager({ notify, refresh, onOpenDesigner, templates, setLeaveGuard }) {
   const [items, setItems] = useState(null),
     [archiveOk, setArchiveOk] = useState(true),
     [search, setSearch] = useState(''),
@@ -587,10 +593,8 @@ export function TemplatesManager({ notify, refresh, onOpenDesigner, templates })
           notify={notify}
           onClose={close}
           onSaved={changed}
-          onOpenDesigner={id => {
-            close();
-            onOpenDesigner(id);
-          }}
+          onOpenDesigner={onOpenDesigner}
+          setLeaveGuard={setLeaveGuard}
         />
       )}
       {dialog?.kind === 'tags' && (

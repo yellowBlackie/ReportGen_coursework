@@ -1,5 +1,6 @@
 import { ArrowRight, Download, FilePlus, FileText, LayoutTemplate, Plus, Search } from 'lucide-react';
 import { useState } from 'react';
+import { Link, useNavigate } from 'react-router';
 import { shortDate } from '../api.js';
 import { Button, iconFor } from '../components/common.jsx';
 
@@ -9,7 +10,9 @@ const matches = (t, words) => {
   return words.every(w => text.includes(w));
 };
 
-export function Catalog({ user, templates, onOpen, onCreate }) {
+export function Catalog({ user, templates }) {
+  const navigate = useNavigate();
+  const createTemplate = () => navigate('/designer');
   const [query, setQuery] = useState('');
   const words = query.toLocaleLowerCase('uk').split(/\s+/).filter(Boolean);
   // Індекс у повному списку зберігається, щоб колір картки не змінювався під час пошуку.
@@ -22,7 +25,7 @@ export function Catalog({ user, templates, onOpen, onCreate }) {
           <h1>Каталог шаблонів</h1>
           <p>Оберіть потрібний шаблон і сформуйте документ за власними параметрами.</p>
         </div>
-        <Button icon={Plus} onClick={onCreate}>
+        <Button icon={Plus} onClick={createTemplate}>
           Створити шаблон
         </Button>
       </div>
@@ -76,9 +79,9 @@ export function Catalog({ user, templates, onOpen, onCreate }) {
             <h3>{t.name}</h3>
             <p>{t.description || 'Шаблон для підготовки структурованого звіту.'}</p>
             <div className="template-footer">
-              <button onClick={() => onOpen(t)}>
+              <Link to={`/templates/${t.id}/generate`}>
                 Відкрити шаблон <ArrowRight size={16} />
-              </button>
+              </Link>
               <span>{shortDate(t.updated_at)}</span>
             </div>
           </article>
@@ -98,7 +101,7 @@ export function Catalog({ user, templates, onOpen, onCreate }) {
             <FilePlus size={34} />
             <h3>Немає доступних шаблонів</h3>
             <p>Створіть свій у конструкторі або попросіть адміністратора опублікувати шаблон.</p>
-            <Button icon={Plus} onClick={onCreate}>
+            <Button icon={Plus} onClick={createTemplate}>
               Створити
             </Button>
           </div>
