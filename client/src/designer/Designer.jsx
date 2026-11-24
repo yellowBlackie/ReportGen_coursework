@@ -1,8 +1,10 @@
 import { Check, LayoutTemplate, Plus, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router';
 import { api } from '../api.js';
 import { Button } from '../components/common.jsx';
-import { DraftPreviewPane, UnsavedConfirm, useBeforeUnload } from '../components/draftPreview.jsx';
+import { DraftPreviewPane, useBeforeUnload, useLeaveGuard } from '../components/draftPreview.jsx';
+import { NotFound } from '../pages/NotFound.jsx';
 import { ArchiveConfirm } from '../templates/TemplatesManager.jsx';
 
 export const starterBlocks = [
@@ -287,17 +289,19 @@ export function BlockEditor({ b, i, count, errors, onChange, onMove, onRemove })
   );
 }
 
-export function Designer({ user, templates, refresh, notify, onDone, initialId = '', setLeaveGuard }) {
+// Новий екземпляр для кожної адреси (key у App): /designer — новий шаблон, /designer/:id — наявний.
+export function Designer({ user, templates, refresh, notify, initialId = '', setLeaveGuard }) {
+  const navigate = useNavigate();
   const [name, setName] = useState('Новий шаблон звіту'),
     [description, setDescription] = useState(''),
     [blocks, setBlocks] = useState(() => withIds(starterBlocks)),
     [publish, setPublish] = useState(false),
     [editing, setEditing] = useState(''),
     [busy, setBusy] = useState(false),
-    [deleting, setDeleting] = useState(null);
+    [deleting, setDeleting] = useState(null),
+    [loadError, setLoadError] = useState('');
   const [errors, setErrors] = useState({}),
-    [removed, setRemoved] = useState(null),
-    [confirmLeave, setConfirmLeave] = useState(null);
+    [removed, setRemoved] = useState(null);
   const wide = useMediaQuery('(min-width: 1200px)');
   const [view, setView] = useState(() =>
     window.matchMedia?.('(min-width: 1200px)').matches ? 'split' : 'edit',
@@ -313,54 +317,47 @@ export function Designer({ user, templates, refresh, notify, onDone, initialId =
   if (!baseline.current) baseline.current = current.current;
   const dirty = current.current !== baseline.current;
   useBeforeUnload(dirty);
-  // Перехід з незбереженими змінами потребує підтвердження (див. App).
-  useEffect(() => {
-    setLeaveGuard?.(() => current.current !== baseline.current);
-    return () => setLeaveGuard?.(null);
-  }, []);
+  // Порівняння знімків, а не значення dirty з останнього рендеру: після markSaved() перехід
+  // одразу дозволений.
+  useLeaveGuard(setLeaveGuard, () => current.current !== baseline.current);
   const markSaved = () => {
     baseline.current = current.current;
   };
-  const guarded = fn => (dirty ? setConfirmLeave(() => fn) : fn());
   function update(i, patch) {
     setBlocks(old => old.map((b, n) => (n === i ? { ...b, ...patch } : b)));
   }
-  async function load(id) {
-    try {
-      let next = {
-        name: 'Новий шаблон звіту',
-        description: '',
-        blocks: withIds(starterBlocks),
-        publish: false,
-      };
-      if (id) {
-        const { template } = await api('/templates/' + id);
-        next = {
+  useEffect(() => {
+    if (!initialId) return;
+    // Відповідь, що надійшла після виходу з конструктора, стан не змінює.
+    let active = true;
+    api('/templates/' + initialId)
+      .then(({ template }) => {
+        if (!active) return;
+        // Сервер дозволяє читати опубліковані чужі шаблони, але редагувати в конструкторі можна
+        // лише власні (адміністратор — будь-які) і лише створені в конструкторі.
+        if (template.source_type !== 'builder' || (user.role !== 'admin' && template.owner_id !== user.id)) {
+          setLoadError('Цей шаблон не можна редагувати в конструкторі.');
+          return;
+        }
+        const loaded = withIds(template.blocks);
+        setName(template.name);
+        setDescription(template.description || '');
+        setBlocks(loaded);
+        setPublish(template.is_published);
+        setEditing(template.id);
+        baseline.current = JSON.stringify({
           name: template.name,
           description: template.description || '',
-          blocks: withIds(template.blocks),
+          blocks: stripIds(loaded),
           publish: template.is_published,
-        };
-      }
-      setName(next.name);
-      setDescription(next.description);
-      setBlocks(next.blocks);
-      setPublish(next.publish);
-      setEditing(id);
-      setErrors({});
-      setRemoved(null);
-      baseline.current = JSON.stringify({
-        name: next.name,
-        description: next.description,
-        blocks: stripIds(next.blocks),
-        publish: next.publish,
+        });
+      })
+      .catch(e => {
+        if (active) setLoadError(e.message);
       });
-    } catch (e) {
-      notify(e.message, true);
-    }
-  }
-  useEffect(() => {
-    if (initialId) load(initialId);
+    return () => {
+      active = false;
+    };
   }, [initialId]);
   const current_ = own.find(t => t.id === editing);
   const canDelete =
@@ -391,7 +388,7 @@ export function Designer({ user, templates, refresh, notify, onDone, initialId =
       markSaved();
       await refresh();
       notify('Шаблон збережено');
-      onDone();
+      navigate('/');
     } catch (e) {
       if (e.field) {
         setErrors({ [e.field]: e.message });
@@ -433,6 +430,7 @@ export function Designer({ user, templates, refresh, notify, onDone, initialId =
     : { ...(editing ? { template_id: editing } : {}), name, blocks: stripIds(blocks) };
   const previewVisible = shownView !== 'edit';
   const tabs = [['edit', 'Редагування'], ...(wide ? [['split', 'Поруч']] : []), ['preview', 'Перегляд']];
+  if (loadError) return <NotFound title="Шаблон недоступний" text={loadError} />;
   return (
     <>
       <div className="page-intro">
@@ -467,17 +465,9 @@ export function Designer({ user, templates, refresh, notify, onDone, initialId =
             onDone={async () => {
               setDeleting(null);
               await refresh();
-              await load('');
-            }}
-          />
-        )}
-        {confirmLeave && (
-          <UnsavedConfirm
-            onStay={() => setConfirmLeave(null)}
-            onLeave={() => {
-              const fn = confirmLeave;
-              setConfirmLeave(null);
-              fn();
+              // Шаблон видалено свідомо, тож його незбережені зміни підтвердження не потребують.
+              markSaved();
+              navigate('/designer', { replace: true });
             }}
           />
         )}
@@ -534,10 +524,7 @@ export function Designer({ user, templates, refresh, notify, onDone, initialId =
             {user.role === 'admin' ? 'Редагувати шаблон' : 'Редагувати свій шаблон'}
             <select
               value={editing}
-              onChange={e => {
-                const id = e.target.value;
-                guarded(() => load(id));
-              }}
+              onChange={e => navigate(e.target.value ? '/designer/' + e.target.value : '/designer')}
             >
               <option value="">Новий шаблон</option>
               {own.map(t => (

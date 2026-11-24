@@ -307,7 +307,7 @@ describe('Браузер: сторінка «Розсилка» (P2-D)', { skip 
     await p.evaluate(() =>
       [...document.querySelectorAll('.template-card')]
         .find(c => c.querySelector('h3').textContent === 'Продажі за період')
-        .querySelector('.template-footer button')
+        .querySelector('.template-footer a')
         .click(),
     );
     await p.waitForSelector('#param-date_from');

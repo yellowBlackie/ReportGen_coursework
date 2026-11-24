@@ -1,12 +1,43 @@
 import { ArrowLeft, CalendarClock, Download, FileText, Grid2X2, SlidersHorizontal } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { Link, useParams } from 'react-router';
 import { api } from '../api.js';
 import { Button, SheetPreview } from '../components/common.jsx';
 import { ParameterForm, validateParams } from '../components/ParameterForm.jsx';
 import { SubscriptionForm, kyivDateTime } from '../subscriptions/Subscriptions.jsx';
+import { NotFound } from './NotFound.jsx';
 
-// Новий екземпляр для кожного шаблону (key у App), тож стан між шаблонами не переноситься.
-export function GeneratePage({ template, fields, templates, notify, onBack }) {
+// Адреса /templates/:id/generate: шаблон і його параметри завантажуються за ID з адреси, тому
+// сторінка працює і після оновлення (F5), і за прямим посиланням. Доступ перевіряє сервер:
+// для чужого неопублікованого, архівного чи неіснуючого шаблону він повертає помилку.
+export function GeneratePage({ templates, notify }) {
+  const { id } = useParams();
+  const [loaded, setLoaded] = useState(null);
+  useEffect(() => {
+    // Відповідь для попереднього шаблону або після виходу зі сторінки ігнорується.
+    let active = true;
+    setLoaded(null);
+    Promise.all([api('/templates/' + id), api('/templates/' + id + '/parameters')])
+      .then(([{ template }, { fields }]) => active && setLoaded({ template, fields }))
+      .catch(e => active && setLoaded({ error: e.message }));
+    return () => {
+      active = false;
+    };
+  }, [id]);
+  if (!loaded)
+    return (
+      <p className="text-muted" role="status">
+        Завантаження шаблону…
+      </p>
+    );
+  if (loaded.error) return <NotFound title="Шаблон недоступний" text={loaded.error} />;
+  return (
+    <GenerateForm template={loaded.template} fields={loaded.fields} templates={templates} notify={notify} />
+  );
+}
+
+// Під час завантаження іншого шаблону форма прихована, тож її стан між шаблонами не переноситься.
+function GenerateForm({ template, fields, templates, notify }) {
   const [parameters, setParameters] = useState({}),
     [preview, setPreview] = useState(''),
     [busy, setBusy] = useState(false),
@@ -114,9 +145,9 @@ export function GeneratePage({ template, fields, templates, notify, onBack }) {
   }
   return (
     <>
-      <button className="back-link" onClick={onBack}>
+      <Link className="back-link" to="/">
         <ArrowLeft size={17} /> До каталогу
-      </button>
+      </Link>
       <div className="page-intro">
         <div>
           <div className="eyebrow">ГЕНЕРАЦІЯ ДОКУМЕНТА</div>

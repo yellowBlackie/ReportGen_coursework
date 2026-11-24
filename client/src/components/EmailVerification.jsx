@@ -6,10 +6,12 @@ import { Button } from './common.jsx';
 const RESEND_WAIT_SEC = 60;
 const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
-// Токен приходить у фрагменті посилання; прибираємо його з адреси, щоб не лишався в історії.
+// Токен приходить у фрагменті посилання (фрагмент не надсилається на сервер); прибираємо його з адреси,
+// щоб не лишався в історії. history.state зберігається: у ньому React Router тримає позицію запису.
 export function takeVerifyToken() {
   const m = /^#verify=([\w-]+)$/.exec(window.location.hash);
-  if (m) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  if (m)
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
   return m?.[1] || '';
 }
 

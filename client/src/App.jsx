@@ -12,6 +12,16 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
+  Link,
+  Route,
+  Routes,
+  matchPath,
+  useBlocker,
+  useLocation,
+  useNavigate,
+  useParams,
+} from 'react-router';
+import {
   SESSION_EXPIRED_MESSAGE,
   api,
   beginSession,
@@ -29,29 +39,48 @@ import { Admin } from './pages/Admin.jsx';
 import { Catalog } from './pages/Catalog.jsx';
 import { GeneratePage } from './pages/GeneratePage.jsx';
 import { History } from './pages/History.jsx';
+import { NotFound } from './pages/NotFound.jsx';
 import { Profile } from './pages/Profile.jsx';
 import { Subscriptions } from './subscriptions/Subscriptions.jsx';
 
+const NAV = [
+  { path: '/', icon: Grid2X2, label: 'Каталог шаблонів' },
+  { path: '/designer', icon: LayoutTemplate, label: 'Конструктор' },
+  { path: '/history', icon: Archive, label: 'Історія звітів' },
+  { path: '/subscriptions', icon: CalendarClock, label: 'Розсилка' },
+  { path: '/admin', icon: Users, label: 'Адміністрування', adminOnly: true },
+  { path: '/profile', icon: ShieldCheck, label: 'Мій профіль' },
+];
+const GENERATE_PATH = '/templates/:id/generate';
+
+// Пункт меню, до якого належить адреса: /designer/:id — конструктор, генерація звіту — каталог.
+function sectionOf(pathname) {
+  return matchPath(GENERATE_PATH, pathname) ? '/' : '/' + pathname.split('/')[1];
+}
+
+// key: окремий екземпляр конструктора для кожного шаблону, тож стан одного не переходить в інший.
+function DesignerPage(props) {
+  const { id = '' } = useParams();
+  return <Designer key={id || 'new'} initialId={id} {...props} />;
+}
+
 export function App() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [user, setUser] = useState(null),
     [checked, setChecked] = useState(false),
-    [page, setPage] = useState('catalog'),
     [templates, setTemplates] = useState([]),
-    [generation, setGeneration] = useState(null),
     [notice, setNotice] = useState(null),
     [mobileNav, setMobileNav] = useState(false),
-    [designerId, setDesignerId] = useState(''),
     [pendingNav, setPendingNav] = useState(null),
     [verifyToken, setVerifyToken] = useState(takeVerifyToken);
+  // Сторінка з незбереженими змінами реєструє перевірку (useLeaveGuard), і перехід тоді потребує підтвердження.
   const leaveGuard = useRef(null);
-  // Сторінка з незбереженими змінами реєструє перевірку, і перехід тоді потребує підтвердження.
-  const guardedNav = fn => {
-    if (leaveGuard.current?.()) {
-      setPendingNav(() => fn);
-      return;
-    }
-    fn();
-  };
+  // Блокуються переходи на іншу адресу з будь-якого джерела: меню, посилання, кнопки браузера.
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      currentLocation.pathname !== nextLocation.pathname && Boolean(leaveGuard.current?.()),
+  );
   const noticeSeq = useRef(0);
   const showNotice = (text, error = false) => setNotice({ text, error, id: ++noticeSeq.current });
   // Про завершення сесії повідомляє лише обробник нижче, один раз; помилки 401 окремих запитів,
@@ -63,6 +92,11 @@ export function App() {
   const clearError = () => setNotice(n => (n?.error ? null : n));
   notify.clearError = clearError;
   const closeNotice = id => setNotice(n => (n && n.id === id ? null : n));
+  // Кожен перехід (зокрема «Назад»/«Вперед») закриває мобільне меню і прибирає застарілу помилку.
+  useEffect(() => {
+    setMobileNav(false);
+    clearError();
+  }, [location.key]);
   // Запізніла відповідь попередньої сесії (інший користувач) стан не змінює.
   async function refresh() {
     const epoch = sessionEpoch();
@@ -80,17 +114,21 @@ export function App() {
   }
   // Локальний вихід: сторінки з незбереженими змінами вже не можуть нічого зберегти.
   const loggingOut = useRef(false);
-  // Дані попереднього користувача очищаються, щоб не з'явитися в сесії наступного.
+  // Дані попереднього користувача очищаються, щоб не з'явитися в сесії наступного. Адреса не змінюється:
+  // після завершення сесії повторний вхід повертає на ту саму сторінку.
   function signOutLocally() {
     endSession();
     leaveGuard.current = null;
     setPendingNav(null);
     setMobileNav(false);
     setTemplates([]);
-    setGeneration(null);
-    setDesignerId('');
     setUser(null);
-    setPage('catalog');
+  }
+  // Свідомий вихід (кнопка «Вийти», видалення облікового запису) веде на головну, щоб наступний
+  // користувач почав із каталогу, а не з адреси попереднього.
+  function leaveWorkspace() {
+    signOutLocally();
+    navigate('/', { replace: true });
   }
   useEffect(
     () =>
@@ -127,29 +165,16 @@ export function App() {
     const epoch = sessionEpoch();
     try {
       await api('/auth/logout', { method: 'POST' });
-      signOutLocally();
+      leaveWorkspace();
     } catch (e) {
       // Сесія вже недійсна: локальний вихід зазвичай уже виконав обробник onSessionExpired,
       // тому тут — лише якщо сесія досі та сама. Інші помилки (500, мережа) показуємо.
       if (e.sessionExpired) {
         if (isCurrentSession(epoch)) signOutLocally();
+        navigate('/', { replace: true });
       } else notify(e.message, true);
     } finally {
       loggingOut.current = false;
-    }
-  }
-  async function openTemplate(t) {
-    const epoch = sessionEpoch();
-    try {
-      // Запит шаблону заодно перевіряє доступ до нього.
-      const [, p] = await Promise.all([api('/templates/' + t.id), api('/templates/' + t.id + '/parameters')]);
-      // Поки йшли запити, користувач міг вийти, а інший — увійти.
-      if (!isCurrentSession(epoch)) return;
-      setGeneration({ template: t, fields: p.fields, key: Date.now() });
-      setPage('generate');
-      clearError();
-    } catch (e) {
-      if (isCurrentSession(epoch)) notify(e.message, true);
     }
   }
   if (!checked)
@@ -159,6 +184,8 @@ export function App() {
         <p>Завантаження…</p>
       </div>
     );
+  // Гість на будь-якій адресі бачить форму входу: маршрутів робочого простору для нього немає.
+  // Адреса при цьому зберігається, тож після входу відкривається саме запитана сторінка.
   if (!user || verifyToken)
     return (
       <>
@@ -167,7 +194,6 @@ export function App() {
           onVerified={() => setVerifyToken('')}
           onAuth={u => {
             signIn(u);
-            setPage('catalog');
             clearError();
           }}
           notify={notify}
@@ -175,46 +201,50 @@ export function App() {
         <Notifier message={notice} onClose={closeNotice} />
       </>
     );
-  const nav = [
-    ['catalog', Grid2X2, 'Каталог шаблонів'],
-    ['designer', LayoutTemplate, 'Конструктор'],
-    ['history', Archive, 'Історія звітів'],
-    ['subscriptions', CalendarClock, 'Розсилка'],
-    ...(user.role === 'admin' ? [['admin', Users, 'Адміністрування']] : []),
-    ['profile', ShieldCheck, 'Мій профіль'],
-  ];
-  // designerTemplate — ID шаблону з адмін-панелі; без нього конструктор відкриває новий шаблон.
-  function go(next, designerTemplate = '') {
-    guardedNav(() => {
-      setDesignerId(designerTemplate);
-      setPage(next);
-      setMobileNav(false);
-      clearError();
-    });
-  }
+  const isAdmin = user.role === 'admin';
+  const nav = NAV.filter(n => !n.adminOnly || isAdmin);
+  const section = sectionOf(location.pathname);
+  const title = matchPath(GENERATE_PATH, location.pathname)
+    ? 'Генерація звіту'
+    : nav.find(n => n.path === section)?.label || 'Сторінку не знайдено';
+  // Підтвердження потрібне і для переходу на іншу адресу (blocker), і для виходу з облікового запису.
+  const confirmLeave = pendingNav ?? (blocker.state === 'blocked' ? blocker.proceed : null);
+  const setLeaveGuard = fn => {
+    leaveGuard.current = fn;
+  };
+  const designer = (
+    <DesignerPage
+      user={user}
+      templates={templates}
+      refresh={refresh}
+      notify={notify}
+      setLeaveGuard={setLeaveGuard}
+    />
+  );
   return (
     <div className="app-shell">
       <aside className={'sidebar ' + (mobileNav ? 'sidebar-open' : '')}>
         <div className="sidebar-logo">
-          <Brand />
+          <Link to="/" className="brand-link" aria-label="ReportGen — на головну">
+            <Brand />
+          </Link>
           <button className="nav-close" onClick={() => setMobileNav(false)}>
             <X size={20} />
           </button>
         </div>
         <div className="sidebar-label">РОБОЧИЙ ПРОСТІР</div>
         <nav>
-          {nav.map(([id, Icon, label]) => (
-            <button
-              key={id}
-              className={
-                'nav-item ' + (page === id || (page === 'generate' && id === 'catalog') ? 'active' : '')
-              }
-              onClick={() => go(id)}
+          {nav.map(({ path, icon: Icon, label }) => (
+            <Link
+              key={path}
+              to={path}
+              className={'nav-item ' + (section === path ? 'active' : '')}
+              aria-current={section === path ? 'page' : undefined}
             >
               <Icon size={18} />
               <span>{label}</span>
-              {id === 'catalog' && <span className="count-pill">{templates.length}</span>}
-            </button>
+              {path === '/' && <span className="count-pill">{templates.length}</span>}
+            </Link>
           ))}
         </nav>
         <div className="sidebar-bottom">
@@ -229,7 +259,7 @@ export function App() {
             <div className="avatar">{user.email.slice(0, 1).toUpperCase()}</div>
             <div className="user-text">
               <strong>{user.email.split('@')[0]}</strong>
-              <span>{user.role === 'admin' ? 'Адміністратор' : 'Користувач'}</span>
+              <span>{isAdmin ? 'Адміністратор' : 'Користувач'}</span>
             </div>
             <button onClick={signOut} title="Вийти">
               <LogOut size={18} />
@@ -243,73 +273,56 @@ export function App() {
             <Menu size={22} />
           </button>
           <div className="breadcrumbs">
-            Робочий простір <span>/</span>{' '}
-            <strong>
-              {page === 'generate' ? 'Генерація звіту' : nav.find(n => n[0] === page)?.[2] || ''}
-            </strong>
+            Робочий простір <span>/</span> <strong>{title}</strong>
           </div>
           <div className="top-actions">
             <span className="role-pill">
               <span className="status-dot" />
-              {user.role === 'admin' ? 'Адміністратор' : 'Авторизовано'}
+              {isAdmin ? 'Адміністратор' : 'Авторизовано'}
             </span>
             <div className="top-avatar">{user.email.slice(0, 1).toUpperCase()}</div>
           </div>
         </header>
         <main className="content">
-          {page === 'catalog' && (
-            <Catalog
-              user={user}
-              templates={templates}
-              onOpen={openTemplate}
-              onCreate={() => go('designer')}
+          <Routes>
+            <Route path="/" element={<Catalog user={user} templates={templates} />} />
+            <Route path={GENERATE_PATH} element={<GeneratePage templates={templates} notify={notify} />} />
+            <Route path="/designer" element={designer} />
+            <Route path="/designer/:id" element={designer} />
+            <Route path="/history" element={<History notify={notify} />} />
+            <Route path="/subscriptions" element={<Subscriptions notify={notify} templates={templates} />} />
+            <Route
+              path="/profile"
+              element={<Profile user={user} notify={notify} onDelete={leaveWorkspace} onLogout={signOut} />}
             />
-          )}
-          {page === 'generate' && generation && (
-            <GeneratePage
-              key={generation.key}
-              template={generation.template}
-              fields={generation.fields}
-              templates={templates}
-              notify={notify}
-              onBack={() => go('catalog')}
-            />
-          )}
-          {page === 'designer' && (
-            <Designer
-              key={designerId || 'new'}
-              initialId={designerId}
-              user={user}
-              templates={templates}
-              refresh={refresh}
-              notify={notify}
-              onDone={() => go('catalog')}
-              setLeaveGuard={fn => {
-                leaveGuard.current = fn;
-              }}
-            />
-          )}
-          {page === 'admin' && user.role === 'admin' && (
-            <Admin
-              templates={templates}
-              refresh={refresh}
-              notify={notify}
-              onOpenDesigner={id => go('designer', id)}
-            />
-          )}
-          {page === 'subscriptions' && <Subscriptions notify={notify} templates={templates} />}
-          {page === 'history' && <History notify={notify} />}
-          {page === 'profile' && (
-            <Profile user={user} notify={notify} onDelete={signOutLocally} onLogout={signOut} />
-          )}
-          {pendingNav && (
+            {/* Для звичайного користувача маршруту /admin немає, тож адреса веде на «Сторінку не знайдено».
+                Основний захист — на сервері: адміністративні запити без ролі admin відхиляються. */}
+            {isAdmin && (
+              <Route
+                path="/admin"
+                element={
+                  <Admin
+                    templates={templates}
+                    refresh={refresh}
+                    notify={notify}
+                    onOpenDesigner={id => navigate('/designer/' + id)}
+                    setLeaveGuard={setLeaveGuard}
+                  />
+                }
+              />
+            )}
+            <Route path="*" element={<NotFound />} />
+          </Routes>
+          {confirmLeave && (
             <UnsavedConfirm
-              onStay={() => setPendingNav(null)}
+              onStay={() => {
+                setPendingNav(null);
+                blocker.reset?.();
+              }}
               onLeave={() => {
-                const fn = pendingNav;
                 setPendingNav(null);
                 leaveGuard.current = null;
-                fn();
+                confirmLeave();
               }}
             />
           )}

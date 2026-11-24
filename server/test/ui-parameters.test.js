@@ -197,7 +197,7 @@ describe('Браузер: налаштування тегів адміністр
     );
     const cards = await u.$$eval('.template-card', l => l.map(e => e.innerText));
     await (
-      await u.$$('.template-card .template-footer button')
+      await u.$$('.template-card .template-footer a')
     )[cards.findIndex(c => c.includes('Акт звірки'))].click();
     await u.waitForSelector('#param-manager_name');
     const labels = await u.$$eval('.field-grid .param-label', l =>

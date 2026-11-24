@@ -151,7 +151,7 @@ describe('Браузер: спливні повідомлення', { skip }, ()
     await page.evaluate(() =>
       [...document.querySelectorAll('.template-card')]
         .find(c => c.querySelector('h3').textContent === 'Продажі')
-        .querySelector('.template-footer button')
+        .querySelector('.template-footer a')
         .click(),
     );
     await page.waitForSelector('#param-date_from');
